@@ -36,6 +36,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "").lower() == "true",
+    DEMO_MODE=os.environ.get("DEMO_MODE", "").lower() == "true",
 )
 
 

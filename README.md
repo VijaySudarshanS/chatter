@@ -30,6 +30,12 @@ The SQLite database is created automatically at `instance/employee_assistant.sql
 - Set `FLASK_DEBUG=true` only for local development.
 - Optionally set `DATABASE_PATH` to store the SQLite database at a different path.
 
+## Deploy a public demo to Render
+
+This repository includes a Render Blueprint in `render.yaml`. In Render, choose **New → Blueprint**, connect `VijaySudarshanS/chatter`, review the `chatter` web service, and apply it. Render installs the dependencies, generates a `SECRET_KEY`, enables secure cookies and the demo warning, then starts the Flask app with Gunicorn.
+
+The free demo uses Render's ephemeral filesystem. Accounts, uploaded documents, and chat history can be lost when the service restarts or redeploys. Anyone can register, and uploaded files are shared with all accounts. Use only dummy information; do not upload real company policies or employee data. For real company use, add organization access controls and move the database to persistent storage first.
+
 ## Notes
 
 - Answers are grounded in matching document sections. This starter version uses local keyword search and does not send employee questions or documents to an external AI service.

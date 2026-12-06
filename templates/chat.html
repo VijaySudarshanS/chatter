@@ -39,7 +39,7 @@
     <header class="topbar">
       <button class="icon-button menu-button" id="open-sidebar" type="button" aria-label="Open menu">☰</button>
       <div class="breadcrumb"><span>Workspace</span><span class="crumb-slash">/</span><strong id="current-title">New conversation</strong></div>
-      <div class="topbar-right"><span class="online-indicator"></span><span>Knowledge assistant</span><span class="topbar-divider"></span><span class="topbar-date">EMPLOYEE EDITION</span></div>
+      <div class="topbar-right"><span class="online-indicator"></span><span>Knowledge assistant</span>{% if config.DEMO_MODE %}<span class="demo-badge">DEMO · SAMPLE DATA ONLY</span>{% endif %}<span class="topbar-divider"></span><span class="topbar-date">EMPLOYEE EDITION</span></div>
     </header>
     <section class="content-layout">
       <div class="chat-column">
