@@ -2,6 +2,8 @@
 
 A lightweight employee-support chatbot built with Python, Flask, and SQLite. Employees can create an account, ask questions, search shared documents, upload text or Markdown knowledge files, and return to previous conversations.
 
+See [SPEC.md](SPEC.md) for the original brief, requirements, acceptance checks, limitations, and current verification status.
+
 ## Run locally
 
 1. Install Python 3.10 or later.
