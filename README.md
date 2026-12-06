@@ -36,6 +36,45 @@ This repository includes a Render Blueprint in `render.yaml`. In Render, choose 
 
 The free demo uses Render's ephemeral filesystem. Accounts, uploaded documents, and chat history can be lost when the service restarts or redeploys. Anyone can register, and uploaded files are shared with all accounts. Use only dummy information; do not upload real company policies or employee data. For real company use, add organization access controls and move the database to persistent storage first.
 
+## Deploy manually to PythonAnywhere
+
+1. Create a PythonAnywhere account and open a **Bash console**.
+2. Clone the public repository and install its requirements in a Python 3.13 virtual environment:
+
+   ```bash
+   cd ~
+   git clone https://github.com/VijaySudarshanS/chatter.git
+   cd chatter
+   mkvirtualenv --python=/usr/bin/python3.13 chatter-env
+   pip install -r requirements.txt
+   ```
+
+3. In **Web → Add a new web app**, choose **Manual configuration** and Python 3.13. In the **Virtualenv** section, enter `chatter-env`.
+4. Open the WSGI configuration file linked near the top of the Web tab. Add this to its Flask configuration section, replacing `YOUR_USERNAME` and the secret placeholder:
+
+   ```python
+   import os
+   import sys
+
+   project_home = "/home/YOUR_USERNAME/chatter"
+   if project_home not in sys.path:
+       sys.path.insert(0, project_home)
+
+   os.environ["SECRET_KEY"] = "replace-with-a-random-secret"
+   os.environ["COOKIE_SECURE"] = "true"
+   os.environ["DEMO_MODE"] = "true"
+   os.environ["DATABASE_PATH"] = os.path.join(
+       project_home, "instance", "employee_assistant.sqlite3"
+   )
+
+   from app import app as application
+   ```
+
+   Generate a secret in the Bash console with `python -c "import secrets; print(secrets.token_hex(32))"`. Keep it in the PythonAnywhere WSGI configuration; do not commit it to GitHub.
+5. Click **Reload** in the Web tab, then open the PythonAnywhere web-app URL. Create an account and upload dummy documents to try the demo.
+
+PythonAnywhere serves Flask through its WSGI configuration, so do not run `python app.py` as the hosted web process. This demo permits public self-registration and shares uploaded files between accounts; use sample data only.
+
 ## Notes
 
 - Answers are grounded in matching document sections. This starter version uses local keyword search and does not send employee questions or documents to an external AI service.
