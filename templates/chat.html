@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f5f0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>Relay — Employee assistant</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body class="app-page">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-top">
+      <a class="wordmark sidebar-brand" href="{{ url_for('chat') }}"><span class="brand-mark">r</span> relay</a>
+      <button class="icon-button mobile-close" id="close-sidebar" type="button" aria-label="Close menu">×</button>
+    </div>
+    <button class="new-chat-button" id="new-chat" type="button"><span class="plus">＋</span> New conversation <span class="shortcut">⌘ K</span></button>
+    <div class="sidebar-section-heading"><span>RECENT</span><span class="section-dots">···</span></div>
+    <nav class="conversation-list" id="conversation-list" aria-label="Chat history"></nav>
+    <div class="sidebar-bottom">
+      <div class="knowledge-card">
+        <div class="knowledge-icon">✳</div>
+        <p class="knowledge-title">Your team’s knowledge</p>
+        <p class="knowledge-copy">Add a handbook or policy to make answers more helpful.</p>
+        <button class="text-button" id="open-upload" type="button">Add a document <span>↗</span></button>
+      </div>
+      <div class="profile-row">
+        <div class="avatar">{{ user.name[:1]|upper }}</div>
+        <div class="profile-info"><strong>{{ user.name }}</strong><span>{{ user.email }}</span></div>
+        <form method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button class="icon-button logout-button" type="submit" aria-label="Sign out" title="Sign out">↗</button>
+        </form>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-scrim" id="sidebar-scrim"></div>
+  <main class="main-panel">
+    <header class="topbar">
+      <button class="icon-button menu-button" id="open-sidebar" type="button" aria-label="Open menu">☰</button>
+      <div class="breadcrumb"><span>Workspace</span><span class="crumb-slash">/</span><strong id="current-title">New conversation</strong></div>
+      <div class="topbar-right"><span class="online-indicator"></span><span>Knowledge assistant</span><span class="topbar-divider"></span><span class="topbar-date">EMPLOYEE EDITION</span></div>
+    </header>
+    <section class="content-layout">
+      <div class="chat-column">
+        <div class="welcome-state" id="welcome-state">
+          <div class="welcome-icon"><span>✳</span></div>
+          <p class="eyebrow muted-eyebrow">A LITTLE HELP, RIGHT WHEN YOU NEED IT</p>
+          <h1>Hey {{ user.name.split(' ')[0] }},<br>what’s on your mind?</h1>
+          <p class="welcome-description">Ask a work question or look something up. I’ll search your team’s documents and point you to the source.</p>
+          <div class="suggestion-grid">
+            <button class="suggestion-card" type="button" data-prompt="Where can I find the employee handbook?"><span class="suggestion-icon">↗</span><span>Where can I find the employee handbook?</span></button>
+            <button class="suggestion-card" type="button" data-prompt="How do I request time off?"><span class="suggestion-icon">◷</span><span>How do I request time off?</span></button>
+            <button class="suggestion-card" type="button" data-prompt="Search the company policies"><span class="suggestion-icon">⌕</span><span>Search the company policies</span></button>
+            <button class="suggestion-card" type="button" data-prompt="What IT support information is available?"><span class="suggestion-icon">✳</span><span>What IT support information is available?</span></button>
+          </div>
+        </div>
+        <div class="message-list" id="message-list" aria-live="polite"></div>
+        <form class="composer" id="chat-form">
+          <label class="sr-only" for="chat-input">Ask your question</label>
+          <textarea id="chat-input" rows="1" maxlength="2000" placeholder="Ask anything about work..." required></textarea>
+          <div class="composer-bottom">
+            <span class="composer-hint"><span class="lock-icon">⌑</span> Answers are based on your team’s documents</span>
+            <div class="composer-actions"><span class="character-count" id="character-count">0 / 2000</span><button class="send-button" id="send-button" type="submit" aria-label="Send message">↑</button></div>
+          </div>
+        </form>
+        <p class="disclaimer">Relay can make mistakes. Check the source document for important details.</p>
+      </div>
+      <aside class="right-panel">
+        <div class="right-panel-heading"><span class="panel-heading-icon">⌕</span><h2>Find in documents</h2></div>
+        <p class="panel-description">Search the knowledge your team has shared.</p>
+        <form class="search-form" id="search-form">
+          <label class="sr-only" for="search-input">Search documents</label>
+          <span class="search-symbol">⌕</span>
+          <input id="search-input" type="search" placeholder="Try “leave policy”">
+          <kbd>↵</kbd>
+        </form>
+        <div class="search-results" id="search-results">
+          <div class="empty-search"><span class="empty-search-icon">⌕</span><p>Your search results will show up here.</p></div>
+        </div>
+        <div class="upload-zone">
+          <div class="upload-art"><span>↑</span><i></i><i></i></div>
+          <p class="upload-title">Make answers more useful</p>
+          <p class="upload-copy">Share a text or Markdown document with your team.</p>
+          <button class="button button-secondary" id="open-upload-inline" type="button">Upload a document <span>＋</span></button>
+        </div>
+      </aside>
+    </section>
+  </main>
+  <dialog class="upload-dialog" id="upload-dialog">
+    <form id="upload-form">
+      <div class="dialog-heading"><div><p class="eyebrow muted-eyebrow">SHARED KNOWLEDGE</p><h2>Add a document</h2></div><button class="icon-button" id="close-upload" type="button" aria-label="Close">×</button></div>
+      <p class="dialog-copy">Add an approved team document so Relay can search it when answering employee questions.</p>
+      <label class="file-picker" for="document-file"><span class="file-icon">↥</span><strong id="file-name">Choose a .txt or .md file</strong><small>UTF-8 text · up to 2 MB</small></label>
+      <input class="sr-only" id="document-file" name="document" type="file" accept=".txt,.md,text/plain,text/markdown" required>
+      <p class="upload-error" id="upload-error" role="alert"></p>
+      <div class="dialog-actions"><button class="button button-secondary" id="cancel-upload" type="button">Cancel</button><button class="button button-primary" type="submit">Add to knowledge <span>→</span></button></div>
+    </form>
+  </dialog>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

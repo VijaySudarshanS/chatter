@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111a18">
+  <title>Sign in — Relay</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body class="auth-page">
+  <main class="auth-layout">
+    <section class="auth-story">
+      <a class="wordmark" href="{{ url_for('login') }}"><span class="brand-mark">r</span> relay</a>
+      <div class="story-copy">
+        <p class="eyebrow"><span class="status-dot"></span> YOUR WORKPLACE, IN THE KNOW</p>
+        <h1>Good answers.<br><span>Less digging.</span></h1>
+        <p class="story-description">A thoughtful little assistant for the questions that keep work moving.</p>
+      </div>
+      <p class="story-foot">A clear path to the information you need.</p>
+    </section>
+    <section class="auth-panel">
+      <div class="auth-form-wrap">
+        <p class="eyebrow muted-eyebrow">EMPLOYEE ACCESS</p>
+        <h2>Welcome back</h2>
+        <p class="form-intro">Sign in to pick up where you left off.</p>
+        {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+        <form method="post" class="auth-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="email">Work email</label>
+          <input id="email" name="email" type="email" autocomplete="email" placeholder="you@company.com" required>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Your password" required>
+          <button class="button button-primary auth-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+        </form>
+        <p class="auth-switch">New here? <a href="{{ url_for('register') }}">Create an account</a></p>
+        <p class="privacy-note"><span aria-hidden="true">⌁</span> Your conversations are private to your account.</p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
