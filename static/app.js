@@ -7,18 +7,69 @@ const chatInput = document.getElementById("chat-input");
 const searchForm = document.getElementById("search-form");
 const searchInput = document.getElementById("search-input");
 const searchResults = document.getElementById("search-results");
+const sourceList = document.getElementById("source-list");
+const sourceCount = document.getElementById("source-count");
 const toast = document.getElementById("toast");
 let activeConversationId = null;
 let toastTimer;
 
 async function requestJson(url, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
   const headers = { ...(options.headers || {}), "X-CSRF-Token": csrfToken };
   if (options.body && !(options.body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
   }
-  const response = await fetch(url, { ...options, headers });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+  let response;
+  try {
+    response = await fetch(url, { ...options, headers });
+  } catch (error) {
+    console.error("API request failed before receiving a response", { method, url, error });
+    throw new Error(`Could not reach the server for ${method} ${url}: ${error.message}`);
+  }
+
+  const responseBody = await response.text();
+  let data = {};
+  let parseError = null;
+  if (responseBody) {
+    try {
+      data = JSON.parse(responseBody);
+    } catch (error) {
+      parseError = error;
+    }
+  }
+  if (!response.ok) {
+    const message = data && typeof data === "object" && data.error
+      ? data.error
+      : `Request failed (${response.status} ${response.statusText}).`;
+    const error = new Error(message);
+    error.status = response.status;
+    error.statusText = response.statusText;
+    error.responseBody = responseBody;
+    console.error("API request returned an error", {
+      method,
+      url,
+      status: response.status,
+      statusText: response.statusText,
+      responseBody,
+      message,
+    });
+    throw error;
+  }
+  if (parseError) {
+    console.error("API request returned invalid JSON", {
+      method,
+      url,
+      status: response.status,
+      statusText: response.statusText,
+      responseBody,
+      parseError,
+    });
+    const error = new Error(`The server returned an invalid response (${response.status} ${response.statusText}).`);
+    error.status = response.status;
+    error.statusText = response.statusText;
+    error.responseBody = responseBody;
+    throw error;
+  }
   return data;
 }
 
@@ -38,12 +89,12 @@ function addMessage(role, content, sources = []) {
   article.className = `message message-${role}`;
   const avatar = document.createElement("span");
   avatar.className = role === "assistant" ? "message-avatar assistant-avatar" : "message-avatar user-avatar";
-  avatar.textContent = role === "assistant" ? "r" : document.querySelector(".avatar").textContent;
+  avatar.textContent = role === "assistant" ? "V" : document.querySelector(".avatar").textContent;
   const body = document.createElement("div");
   body.className = "message-body";
   const label = document.createElement("p");
   label.className = "message-label";
-  label.textContent = role === "assistant" ? "Relay" : "You";
+  label.textContent = role === "assistant" ? "VIJ.AI" : "You";
   const text = document.createElement("p");
   text.className = "message-text";
   text.textContent = content;
@@ -57,7 +108,7 @@ function addMessage(role, content, sources = []) {
     sources.slice(0, 3).forEach((source) => {
       const chip = document.createElement("span");
       chip.className = "source-chip";
-      chip.textContent = source.title;
+      chip.textContent = source.citation || source.title;
       sourceWrap.append(chip);
     });
     body.append(sourceWrap);
@@ -87,14 +138,154 @@ async function refreshConversations() {
     return;
   }
   data.conversations.forEach((conversation) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `conversation-item${conversation.id === activeConversationId ? " active" : ""}`;
-    button.textContent = conversation.title;
-    button.title = conversation.title;
-    button.addEventListener("click", () => openConversation(conversation.id, conversation.title));
-    conversationList.append(button);
+    const row = document.createElement("div");
+    row.className = "conversation-row";
+    row.dataset.conversationId = String(conversation.id);
+    const openButton = document.createElement("button");
+    openButton.type = "button";
+    openButton.className = `conversation-item${conversation.id === activeConversationId ? " active" : ""}`;
+    openButton.textContent = conversation.title;
+    openButton.title = conversation.title;
+    openButton.addEventListener("click", () => openConversation(conversation.id, conversation.title));
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "conversation-delete";
+    deleteButton.textContent = "×";
+    deleteButton.title = "Delete conversation";
+    deleteButton.setAttribute("aria-label", `Delete conversation: ${conversation.title}`);
+    deleteButton.addEventListener("click", () => deleteConversation(conversation));
+    row.append(openButton, deleteButton);
+    conversationList.append(row);
   });
+}
+
+async function deleteConversation(conversation) {
+  if (!window.confirm(`Delete “${conversation.title}”? This cannot be undone.`)) return;
+  try {
+    await requestJson(`/api/conversations/${conversation.id}`, { method: "DELETE" });
+  } catch (error) {
+    console.error("Conversation deletion failed", {
+      conversationId: conversation.id,
+      status: error.status,
+      statusText: error.statusText,
+      responseBody: error.responseBody,
+      error,
+    });
+    showToast(error.message);
+    return;
+  }
+
+  if (activeConversationId === conversation.id) startNewConversation();
+  conversationList.querySelector(`[data-conversation-id="${conversation.id}"]`)?.remove();
+  closeSidebar();
+  try {
+    await refreshConversations();
+    showToast("Conversation deleted.");
+  } catch (error) {
+    console.error("Conversation deleted but the history refresh failed", {
+      conversationId: conversation.id,
+      status: error.status,
+      statusText: error.statusText,
+      responseBody: error.responseBody,
+      error,
+    });
+    if (!conversationList.querySelector(".conversation-row")) {
+      const empty = document.createElement("p");
+      empty.className = "history-empty";
+      empty.textContent = "Your conversations will appear here.";
+      conversationList.replaceChildren(empty);
+    }
+    showToast("Conversation deleted, but chat history could not be refreshed.");
+  }
+}
+
+async function refreshSources() {
+  try {
+    const data = await requestJson("/api/knowledge/sources");
+    sourceList.replaceChildren();
+    sourceCount.textContent = String(data.sources.length);
+    if (!data.sources.length) {
+      const empty = document.createElement("p");
+      empty.className = "source-status";
+      empty.textContent = "No shared sources yet. Add a document to get started.";
+      sourceList.append(empty);
+      return;
+    }
+
+    data.sources.forEach((source) => {
+      const item = document.createElement("article");
+      item.className = "source-item";
+      item.dataset.sourceType = source.source_type;
+      item.dataset.sourceId = String(source.id);
+      const heading = document.createElement("div");
+      heading.className = "source-item-heading";
+      const title = document.createElement("h3");
+      title.textContent = source.title;
+      const deleteButton = document.createElement("button");
+      deleteButton.type = "button";
+      deleteButton.className = "source-delete";
+      deleteButton.textContent = "Delete";
+      deleteButton.setAttribute("aria-label", `Delete shared source: ${source.title}`);
+      deleteButton.addEventListener("click", () => deleteKnowledgeSource(source));
+      heading.append(title, deleteButton);
+      const detail = document.createElement("p");
+      detail.className = "source-item-detail";
+      if (source.source_type === "policy_pdf") {
+        detail.textContent = `PDF policy · ${source.item_count} pages · ${source.chunk_count} chunks`;
+      } else if (source.source_type === "product_csv") {
+        detail.textContent = `Product CSV · ${source.item_count} products`;
+      } else if (source.title.toLowerCase().endsWith(".docx")) {
+        detail.textContent = "Word document · keyword search";
+      } else {
+        detail.textContent = "Text/Markdown · keyword search";
+      }
+      const date = document.createElement("p");
+      date.className = "source-item-date";
+      date.textContent = `Added ${String(source.created_at).slice(0, 10)}`;
+      item.append(heading, detail, date);
+      sourceList.append(item);
+    });
+  } catch (error) {
+    sourceList.replaceChildren();
+    const message = document.createElement("p");
+    message.className = "source-status source-status-error";
+    message.textContent = error.message;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "source-retry";
+    retry.textContent = "Try again";
+    retry.addEventListener("click", refreshSources);
+    sourceList.append(message, retry);
+  }
+}
+
+async function deleteKnowledgeSource(source) {
+  if (!window.confirm(`Delete “${source.title}” from shared knowledge? This cannot be undone.`)) return;
+  try {
+    await requestJson(
+      `/api/knowledge/sources/${encodeURIComponent(source.source_type)}/${source.id}`,
+      { method: "DELETE" },
+    );
+  } catch (error) {
+    console.error("Knowledge source deletion failed", {
+      sourceType: source.source_type,
+      sourceId: source.id,
+      status: error.status,
+      statusText: error.statusText,
+      responseBody: error.responseBody,
+      error,
+    });
+    showToast(error.message);
+    return;
+  }
+
+  sourceList.querySelector(
+    `[data-source-type="${source.source_type}"][data-source-id="${source.id}"]`,
+  )?.remove();
+  sourceCount.textContent = String(Math.max(0, Number(sourceCount.textContent) - 1));
+  showToast("Knowledge source deleted.");
+  await refreshSources();
+  if (searchInput.value.trim()) searchForm.requestSubmit();
 }
 
 async function openConversation(id, title) {
@@ -211,8 +402,22 @@ searchForm.addEventListener("submit", async (event) => {
       card.className = "result-card";
       const title = document.createElement("h3");
       title.textContent = result.title;
+      const citation = document.createElement("p");
+      citation.className = "result-source";
+      citation.textContent = result.citation || result.title;
       const snippet = document.createElement("p");
       snippet.textContent = result.snippet;
+      if (result.exact_match) {
+        const matchType = document.createElement("span");
+        matchType.className = "result-match";
+        matchType.textContent = "Exact product ID";
+        citation.append(" · ", matchType);
+      } else if (result.similarity !== null && result.similarity !== undefined) {
+        const matchType = document.createElement("span");
+        matchType.className = "result-match";
+        matchType.textContent = `Lexical vector match · ${Math.round(result.similarity * 100)}%`;
+        citation.append(" · ", matchType);
+      }
       const action = document.createElement("button");
       action.type = "button";
       action.className = "result-ask";
@@ -221,7 +426,7 @@ searchForm.addEventListener("submit", async (event) => {
         chatInput.value = `Tell me about: ${query}`;
         chatForm.requestSubmit();
       });
-      card.append(title, snippet, action);
+      card.append(title, citation, snippet, action);
       searchResults.append(card);
     });
   } catch (error) {
@@ -250,7 +455,9 @@ document.getElementById("open-upload-inline").addEventListener("click", openUplo
 document.getElementById("close-upload").addEventListener("click", closeUpload);
 document.getElementById("cancel-upload").addEventListener("click", closeUpload);
 documentFile.addEventListener("change", () => {
-  fileName.textContent = documentFile.files.length ? documentFile.files[0].name : "Choose a .txt or .md file";
+  fileName.textContent = documentFile.files.length
+    ? documentFile.files[0].name
+    : "Choose a .txt, .md, .docx, .pdf, or .csv file";
 });
 
 uploadForm.addEventListener("submit", async (event) => {
@@ -262,15 +469,22 @@ uploadForm.addEventListener("submit", async (event) => {
   }
   const formData = new FormData();
   formData.append("document", file);
+  const extension = file.name.split(".").pop().toLowerCase();
+  const endpoint = extension === "pdf"
+    ? "/api/ingest/policies"
+    : extension === "csv"
+      ? "/api/ingest/products"
+      : "/api/documents";
   const submitButton = uploadForm.querySelector('button[type="submit"]');
   submitButton.disabled = true;
   uploadError.textContent = "";
   try {
-    const data = await requestJson("/api/documents", { method: "POST", body: formData });
+    const data = await requestJson(endpoint, { method: "POST", body: formData });
     closeUpload();
     uploadForm.reset();
-    fileName.textContent = "Choose a .txt or .md file";
+    fileName.textContent = "Choose a .txt, .md, .docx, .pdf, or .csv file";
     showToast(data.message);
+    await refreshSources();
     if (searchInput.value.trim()) searchForm.requestSubmit();
   } catch (error) {
     uploadError.textContent = error.message;
@@ -301,3 +515,4 @@ document.addEventListener("keydown", (event) => {
 });
 
 refreshConversations().catch((error) => showToast(error.message));
+refreshSources();
