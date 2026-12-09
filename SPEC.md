@@ -31,6 +31,7 @@ An employee can register with a name, email, and password, then sign in and sign
 - A duplicate email or invalid credentials are rejected with an error.
 - Unauthenticated users cannot access chat or document APIs.
 - State-changing requests require a valid CSRF token.
+- For local single-user development only, `LOCAL_AUTH_DISABLED=true` skips sign-in for loopback requests and assigns a local-only account. The bypass is disabled in demo mode and does not apply to non-loopback clients.
 
 ### FR-02 — Add shared knowledge documents
 
@@ -52,19 +53,19 @@ A signed-in employee can upload a UTF-8 CSV with the required headers `product_i
 
 Each product is stored as a relational product record and a vectorized text representation.
 
-### FR-02c — Persist local vectors (Stage 1)
+### FR-02c — Persist retrieval vectors (Stage 1)
 
-PDF chunks and product records are represented as normalized 256-dimensional deterministic hashed word and adjacent-bigram feature vectors. Vectors are stored as float32 BLOBs in SQLite with source, chunk, and PDF page metadata.
+When `GEMINI_API_KEY` is configured, PDF chunks and product records use normalized `gemini-embedding-001` retrieval-document embeddings. The key is loaded from the local `.env` file or process environment and is never committed. Without a key, the app uses normalized 256-dimensional deterministic hashed word and adjacent-bigram feature vectors. Both vector types are stored as float32 BLOBs in SQLite with source, chunk, and PDF page metadata. Re-uploading an existing PDF or CSV replaces its previous vectors using the currently configured provider.
 
-These are lexical feature vectors, not semantic model embeddings. They require no external service or model download. Vector retrieval and using these vectors to answer chat questions are out of Stage 1.
+Gemini embedding requests transmit PDF/CSV text during indexing and the employee's query during search to Google's Gemini API. This is disabled unless a key is configured. The app does not use a generative model to produce the chat response.
 
 ### FR-06 — Retrieve evidence from stored vectors (Stage 2)
 
-Chat and document search query the stored PDF and product vectors. Search uses cosine similarity over the deterministic lexical feature vectors and normally requires similarity of at least `0.10` plus a minimum overlap of meaningful query terms; generic question words do not count as evidence. A complete match of all meaningful query terms can still qualify when a long page/chunk dilutes its cosine score. Exact product-ID matches take priority over vector similarity and may match separator differences such as `SKU-123` versus `SKU 123`.
+Chat and document search query the stored PDF and product vectors. Gemini-backed sources use cosine similarity over semantic retrieval embeddings, allowing relevant matches even when query and source use different wording. Legacy/local sources use cosine similarity over deterministic lexical vectors, normally requiring similarity of at least `0.10` plus a minimum overlap of meaningful query terms; generic question words do not count as evidence. A complete match of all meaningful query terms can still qualify when a long page/chunk dilutes its cosine score. Exact product-ID matches take priority over vector similarity and may match separator differences such as `SKU-123` versus `SKU 123`.
 
 By default, retrieval returns one best-supported excerpt from one source. Excerpts are centered around matching terms rather than always taking the start of a page or document section. It returns up to eight distinct sources in document search or three in chat only when the user explicitly requests comparison or multiple documents/sources (for example, by asking to compare documents or use multiple sources). Existing `.txt`/`.md`/`.docx` keyword search remains available and is ranked alongside vector results. PDF results are deduplicated by source and page; product results by source and product ID.
 
-Chat responses quote retrieved text only and cite the source filename plus PDF page or product ID. If retrieval finds no supported evidence, the response states that; it must not invent or infer an answer. The current local feature hashing does not provide semantic synonym matching or reliable typo correction.
+Chat responses quote retrieved text only and cite the source filename plus PDF page or product ID. If retrieval finds no supported evidence, the response states that; it must not invent or infer an answer. The local feature-hashing fallback does not provide semantic synonym matching or reliable typo correction.
 
 **Query guards:** Reject blank, punctuation-only, and fewer-than-two-searchable-character queries. Chat questions remain limited to 2,000 characters; document searches remain limited to 200 characters.
 
@@ -111,7 +112,7 @@ This has not yet been formally load-tested against an agreed document-library si
 - Hash account passwords and scope conversation access to the signed-in user.
 - Keep Flask's secret key outside committed source code.
 - Treat all uploaded documents as shared with every account in this prototype.
-- Do not upload real employee or confidential company information to a public demo.
+- Do not upload real employee or confidential company information to a public demo. When Gemini embeddings are enabled, check organizational policy before transmitting uploaded PDFs/CSVs and search queries to Google's API.
 - Password reset requires a configured SMTP sender except for tests and the explicit, loopback-only local development fallback. Reset tokens are stored only as hashes; a reset link is shown in a response only in that guarded local mode.
 
 ### NFR-03 — Data and technology
@@ -120,7 +121,7 @@ This has not yet been formally load-tested against an agreed document-library si
 - SQLite for accounts, documents, conversations, and messages.
 - No external AI API or vector database is required.
 - The prototype's hosted data durability depends on the chosen host and its storage configuration.
-- PDF/CSV vector persistence and Stage 2 similarity search use the existing local SQLite database.
+- PDF/CSV vectors remain persisted in the existing local SQLite database; Gemini embeddings are an optional external indexing/search service.
 - Retrieval and source-inventory failures are reported explicitly rather than presented as empty search results.
 
 ### NFR-04 — Interface and layout
@@ -140,7 +141,7 @@ The interface uses VIJ.AI branding, a dark purple/charcoal palette with metallic
 
 ## 6. Verification and current status
 
-The automated tests cover registration and CSRF validation, login credentials, password recovery and logged failures, text/Markdown/DOCX upload and search, grounded answers, normalized vector retrieval, single-source and explicit multi-source retrieval, saved history and deletion, account privacy, shared-source inventory and atomic source deletion, explicit retrieval and persistence failures, PDF extraction/page-aware vector storage and retrieval, scanned-PDF rejection, CSV schema/atomicity/replacement and product-ID retrieval, chunk overlap, and no-evidence fallback behavior. Run them with:
+The automated tests cover registration and CSRF validation, login credentials, password recovery and logged failures, text/Markdown/DOCX upload and search, grounded answers, local and mocked Gemini vector retrieval, single-source and explicit multi-source retrieval, saved history and deletion, account privacy, shared-source inventory and atomic source deletion, explicit retrieval and persistence failures, PDF extraction/page-aware vector storage and retrieval, scanned-PDF rejection, CSV schema/atomicity/replacement and product-ID retrieval, chunk overlap, and no-evidence fallback behavior. Run them with:
 
 ```powershell
 python -m unittest discover -s tests -v

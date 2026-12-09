@@ -9,6 +9,7 @@ import zlib
 from decimal import Decimal, InvalidOperation
 from xml.etree import ElementTree
 
+from embeddings import gemini_api_key, gemini_embeddings
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
@@ -227,13 +228,29 @@ def vectorize_text(text):
     return struct.pack(f"<{VECTOR_DIMENSIONS}f", *vector)
 
 
+def embed_documents(texts):
+    if gemini_api_key():
+        return gemini_embeddings(texts, "RETRIEVAL_DOCUMENT")
+    return [vectorize_text(text) for text in texts]
+
+
+def embed_query(text):
+    if gemini_api_key():
+        return gemini_embeddings([text], "RETRIEVAL_QUERY")[0]
+    return vectorize_text(text)
+
+
 def cosine_similarity(left_vector, right_vector):
-    expected_size = VECTOR_DIMENSIONS * 4
     try:
-        if len(left_vector) != expected_size or len(right_vector) != expected_size:
+        if (
+            len(left_vector) == 0
+            or len(left_vector) != len(right_vector)
+            or len(left_vector) % 4
+        ):
             raise ValueError("Stored vectors do not match the configured vector dimensions.")
-        left = struct.unpack(f"<{VECTOR_DIMENSIONS}f", left_vector)
-        right = struct.unpack(f"<{VECTOR_DIMENSIONS}f", right_vector)
+        dimensions = len(left_vector) // 4
+        left = struct.unpack(f"<{dimensions}f", left_vector)
+        right = struct.unpack(f"<{dimensions}f", right_vector)
     except (struct.error, TypeError) as exc:
         raise ValueError("Stored vector data is malformed.") from exc
     return max(-1.0, min(1.0, sum(a * b for a, b in zip(left, right))))

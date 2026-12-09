@@ -1,6 +1,6 @@
 # VIJ.AI — Employee knowledge assistant
 
-A lightweight employee-support chatbot built with Python, Flask, and SQLite. Employees can create an account, recover a forgotten password by email, ask questions, search shared text/Markdown/Word documents, upload text-based PDF policies and product CSV files for local vector storage, delete shared knowledge sources, and manage their own conversation history.
+A lightweight employee-support chatbot built with Python, Flask, and SQLite. Employees can create an account, recover a forgotten password by email, ask questions, search shared text/Markdown/Word documents, upload text-based PDF policies and product CSV files for vector retrieval, delete shared knowledge sources, and manage their own conversation history.
 
 See [SPEC.md](SPEC.md) for the original brief, requirements, acceptance checks, limitations, and current verification status.
 
@@ -21,7 +21,10 @@ See [SPEC.md](SPEC.md) for the original brief, requirements, acceptance checks, 
    python app.py
    ```
 
-4. Open <http://127.0.0.1:5000>, create an employee account, then visit <http://127.0.0.1:5000/vij-ai>. The prior `/chat` URL redirects to `/vij-ai`. Upload a text/Markdown/Word file, text-based PDF, or product CSV to try ingestion and retrieval.
+4. Optional: copy `.env.example` to `.env` and add a newly generated Gemini API key to enable semantic embeddings for PDF and CSV imports. Without a key, the app continues using local lexical vectors.
+5. Open <http://127.0.0.1:5000/vij-ai>. Local development mode skips login on loopback and creates a single local session; upload a text/Markdown/Word file, text-based PDF, or product CSV to try ingestion and retrieval.
+
+`LOCAL_AUTH_DISABLED=true` is a local-development convenience only. The bypass works only for loopback requests and is disabled whenever `DEMO_MODE=true`; do not enable it for a public or shared deployment. With the bypass off, the normal employee login and registration remain active.
 
 The SQLite database is created automatically at `instance/employee_assistant.sqlite3`. Conversation records are scoped to the signed-in employee; uploaded documents and ingestion sources are shared with all employee accounts.
 
@@ -31,12 +34,14 @@ The SQLite database is created automatically at `instance/employee_assistant.sql
 - PDF text is split per page into chunks of up to 800 whitespace-delimited words with 100 words of overlap. Page numbers are retained with each chunk.
 - Product CSV files must contain `product_id`, `name`, `description`, `category`, `price`, and `stock` headers. Imports are atomic: a bad row rejects the file. Re-uploading the same sanitized filename for the same source type replaces the previous import atomically.
 - Each CSV row is stored as a product record and a corresponding vector chunk. CSVs may contain up to 5,000 product rows.
-- Vectors are deterministic, 256-dimensional hashed word/unigram and adjacent-bigram features, stored as SQLite BLOBs. This requires no model download or external embedding service; it is lexical feature hashing, not semantic/AI embeddings.
+- With `GEMINI_API_KEY` set in `.env`, PDF chunks and product rows are encoded using Google's `gemini-embedding-001` retrieval-document embeddings and stored as SQLite BLOBs. Search queries use matching retrieval-query embeddings. The API key is read from the environment and is never part of source code.
+- If no Gemini key is configured, PDF/CSV ingestion falls back to deterministic, 256-dimensional local hashed word/bigram vectors; this is lexical matching rather than semantic embedding. Existing indexed files keep their current vectors until re-uploaded.
+- Gemini embedding requests send the indexed PDF/CSV text and search queries to Google's Gemini API. Do not enable this for confidential or personal information unless your organization permits that processing. Plain text, Markdown, and Word documents continue using local keyword search.
 
 ## Stage 2 retrieval
 
 - Stage 2 connects stored PDF/CSV vectors to chat and document search. Existing `.txt`, `.md`, and `.docx` uploads retain their keyword-search behavior.
-- Retrieval prioritizes exact product IDs, otherwise requires both at least 0.10 vector cosine similarity and a shared query term. It uses one best-supported source by default; chat and document search use multiple distinct sources only when the query explicitly asks to compare or use multiple documents/sources.
+- Retrieval prioritizes exact product IDs. Gemini vectors enable semantic matching; the local fallback uses keyword-aware cosine similarity and requires meaningful term overlap. It uses one best-supported source by default; chat and document search use multiple distinct sources only when the query explicitly asks to compare or use multiple documents/sources.
 - Chat quotes retrieved source text and cites PDF page numbers or product IDs. It does not generate a paraphrased answer; if no evidence passes retrieval, it says no supported information was found. The local hashed vectors do not understand synonyms or reliably correct typos.
 - Employees can delete their own conversations from the sidebar; deleting one also deletes its messages.
 - Signed-in employees can delete shared sources from the source inventory; PDF/CSV deletion cascades to associated chunks, vectors, and product rows.
@@ -51,11 +56,13 @@ The SQLite database is created automatically at `instance/employee_assistant.sql
 ## Configuration
 
 - Set `SECRET_KEY` to a long, random value before deployment. If omitted, a random key is generated when the app starts, which signs out existing sessions after a restart.
+- To enable Gemini semantic embeddings locally, copy `.env.example` to `.env` and set `GEMINI_API_KEY` to a newly generated key. `.env` is ignored by Git; do not paste API keys into source files, commits, chat, or issue reports. Re-upload previously indexed PDF/CSV files to replace their older lexical vectors with Gemini embeddings.
 - Set `COOKIE_SECURE=true` when serving the app over HTTPS.
 - Set `FLASK_DEBUG=true` only for local development.
+- `.env.example` enables `LOCAL_AUTH_DISABLED=true` for a local single-user experience. Keep this setting off in shared deployments; demo mode and non-loopback requests require sign-in.
 - Optionally set `DATABASE_PATH` to store the SQLite database at a different path.
 - Configure password-reset email with `SMTP_HOST`, `SMTP_PORT` (default `587`), `SMTP_USE_TLS` (default `true`), `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`. Set `PUBLIC_BASE_URL` to the app's public origin so reset links point to the correct host. Keep SMTP credentials out of source control. Without SMTP, password resets are unavailable unless the guarded local development fallback is enabled.
-- For local development without SMTP, opt in with `$env:PASSWORD_RESET_DEV_MODE = "true"` before starting `python app.py`. With SMTP missing, the app displays a reset link only when `PUBLIC_BASE_URL` and the request use a loopback host and the client address is loopback. This fallback is disabled in `DEMO_MODE`; never enable it on a public deployment. Tests can exercise this flow without a mail server.
+- For local development without SMTP, set `PASSWORD_RESET_DEV_MODE=true` in `.env` before starting `python app.py`. With SMTP missing, the app displays a reset link only when `PUBLIC_BASE_URL` and the request use a loopback host and the client address is loopback. This fallback is disabled in `DEMO_MODE`; never enable it on a public deployment. Tests can exercise this flow without a mail server.
 
 Password reset links expire after 30 minutes, are single-use, and are stored as hashes. Email-mode responses do not reveal whether an account exists; the guarded local development fallback displays a reset link only for a registered account.
 
@@ -106,7 +113,7 @@ PythonAnywhere serves Flask through its WSGI configuration, so do not run `pytho
 
 ## Notes
 
-- Answers are grounded in uploaded text. Text/Markdown/Word uses keyword search; PDFs/products use local lexical vectors. No external AI service receives employee questions or documents.
+- Answers are grounded in uploaded text. Text/Markdown/Word uses local keyword search. PDF/product queries and indexed PDF/product text are sent to Gemini only when a Gemini key is configured; otherwise those sources use local lexical vectors. The embedding model returns vectors and does not generate chat answers.
 - Uploads are limited to 2 MB. Text/Markdown and CSV must be UTF-8; `.docx` documents are parsed locally; PDFs must contain selectable text.
 - The default development server is not intended for production. Use a production WSGI server and add organization-specific access controls before deploying sensitive policies.
 

@@ -1,5 +1,6 @@
 import io
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -14,6 +15,8 @@ from xml.sax.saxutils import escape
 
 from pypdf import PdfWriter
 
+import embeddings
+import ingestion
 
 DATABASE_PATH = Path(tempfile.gettempdir()) / f"relay-tests-{os.getpid()}.sqlite3"
 os.environ["DATABASE_PATH"] = str(DATABASE_PATH)
@@ -24,7 +27,12 @@ import app
 class EmployeeAssistantTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        app.app.config.update(TESTING=True, SECRET_KEY="test-secret")
+        app.app.config.update(
+            TESTING=True,
+            SECRET_KEY="test-secret",
+            LOCAL_AUTH_DISABLED=False,
+            DEMO_MODE=False,
+        )
         with app.app.app_context():
             app.init_db()
 
@@ -34,6 +42,16 @@ class EmployeeAssistantTests(unittest.TestCase):
             DATABASE_PATH.unlink()
 
     def setUp(self):
+        self.app_gemini_key_patch = mock.patch.object(
+            app, "gemini_api_key", return_value=""
+        )
+        self.ingestion_gemini_key_patch = mock.patch.object(
+            ingestion, "gemini_api_key", return_value=""
+        )
+        self.app_gemini_key_patch.start()
+        self.ingestion_gemini_key_patch.start()
+        self.addCleanup(self.app_gemini_key_patch.stop)
+        self.addCleanup(self.ingestion_gemini_key_patch.stop)
         with app.app.app_context():
             db = app.get_db()
             db.execute("DELETE FROM ingestion_sources")
@@ -61,6 +79,44 @@ class EmployeeAssistantTests(unittest.TestCase):
                 "password": "safe-test-password",
             },
         )
+
+    def test_local_auth_bypass_skips_login_only_for_loopback_development(self):
+        with mock.patch.dict(
+            app.app.config,
+            {"LOCAL_AUTH_DISABLED": True, "DEMO_MODE": False},
+        ):
+            home = self.client.get("/")
+            self.assertEqual(home.status_code, 302)
+            self.assertTrue(home.headers["Location"].endswith("/vij-ai"))
+
+            page = self.client.get("/vij-ai")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b"Local session", page.data)
+            self.assertIn(b"Loopback only", page.data)
+            self.assertNotIn(b"Sign out", page.data)
+            self.assertNotIn(b"local-development@localhost.invalid", page.data)
+
+            login_page = self.client.get("/login")
+            self.assertEqual(login_page.status_code, 302)
+            self.assertTrue(login_page.headers["Location"].endswith("/vij-ai"))
+            self.assertEqual(
+                self.client.get("/api/conversations").status_code,
+                200,
+            )
+
+            external_request = self.client.get(
+                "/api/conversations",
+                environ_overrides={"REMOTE_ADDR": "198.51.100.10"},
+            )
+            self.assertEqual(external_request.status_code, 401)
+
+        with mock.patch.dict(
+            app.app.config,
+            {"LOCAL_AUTH_DISABLED": True, "DEMO_MODE": True},
+        ):
+            public_demo = self.client.get("/vij-ai")
+            self.assertEqual(public_demo.status_code, 302)
+            self.assertTrue(public_demo.headers["Location"].endswith("/login"))
 
     def token_from_session(self):
         with self.client.session_transaction() as state:
@@ -187,6 +243,84 @@ class EmployeeAssistantTests(unittest.TestCase):
         response = self.client.get("/api/search?q=paid-leave")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["results"][0]["title"], "leave-policy.pdf")
+
+    def test_gemini_embeddings_retrieve_semantically_related_pdf_content(self):
+        self.register("Alex Morgan", "alex@example.com")
+
+        class EmbeddingResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, _type, _value, _traceback):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "embeddings": [
+                            {"values": [1.0] + [0.0] * 767}
+                            for _request in requests_body["requests"]
+                        ]
+                    }
+                ).encode("utf-8")
+
+        requests_seen = []
+
+        def fake_urlopen(request, timeout):
+            self.assertEqual(timeout, 30)
+            self.assertEqual(
+                request.get_header("X-goog-api-key"),
+                "unit-test-key-not-a-real-credential",
+            )
+            requests_body.clear()
+            requests_body.update(json.loads(request.data))
+            requests_seen.extend(requests_body["requests"])
+            return EmbeddingResponse()
+
+        requests_body = {}
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "unit-test-key-not-a-real-credential"}):
+            with mock.patch.object(
+                app, "gemini_api_key", return_value="unit-test-key-not-a-real-credential"
+            ):
+                with mock.patch.object(
+                    ingestion,
+                    "gemini_api_key",
+                    return_value="unit-test-key-not-a-real-credential",
+                ):
+                    with mock.patch.object(embeddings, "urlopen", side_effect=fake_urlopen):
+                        uploaded = self.client.post(
+                            "/api/ingest/policies",
+                            data={
+                                "document": (
+                                    io.BytesIO(
+                                        self.text_pdf(
+                                            "Employees may work from home under the remote-work policy."
+                                        )
+                                    ),
+                                    "remote-work.pdf",
+                                )
+                            },
+                            headers={"X-CSRF-Token": self.token_from_session()},
+                            content_type="multipart/form-data",
+                        )
+                        self.assertEqual(uploaded.status_code, 201, uploaded.json)
+                        result = self.client.get(
+                            "/api/search?q=telecommuting+arrangements"
+                        )
+
+        self.assertEqual(result.status_code, 200, result.json)
+        self.assertEqual(result.json["results"][0]["title"], "remote-work.pdf")
+        self.assertEqual(result.json["results"][0]["similarity"], 1.0)
+        self.assertEqual(
+            [request["taskType"] for request in requests_seen],
+            ["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"],
+        )
+        with app.app.app_context():
+            stored = app.get_db().execute(
+                "SELECT vector FROM vector_chunks WHERE source_id = ?",
+                (uploaded.json["source_id"],),
+            ).fetchone()
+        self.assertEqual(len(stored["vector"]), embeddings.GEMINI_EMBEDDING_BYTES)
 
     def test_pdf_search_snippet_includes_the_matching_passage_not_only_page_start(self):
         self.register("Alex Morgan", "alex@example.com")

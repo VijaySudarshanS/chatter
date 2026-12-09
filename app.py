@@ -14,6 +14,7 @@ from functools import wraps
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from dotenv import load_dotenv
 from flask import (
     Flask,
     abort,
@@ -29,10 +30,17 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
+from embeddings import (
+    GEMINI_EMBEDDING_BYTES,
+    EmbeddingError,
+    gemini_api_key,
+    gemini_embeddings,
+)
 from ingestion import (
     IngestionError,
     chunk_policy_pages,
     cosine_similarity,
+    embed_documents,
     extract_docx_text,
     extract_policy_pages,
     parse_product_csv,
@@ -43,12 +51,14 @@ from ingestion import (
 
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 DATABASE = Path(
     os.environ.get("DATABASE_PATH", BASE_DIR / "instance" / "employee_assistant.sqlite3")
 ).resolve()
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_DOCUMENT_BYTES + 64 * 1024
 VECTOR_SIMILARITY_THRESHOLD = 0.10
+GEMINI_SIMILARITY_THRESHOLD = 0.30
 RETRIEVAL_STOPWORDS = frozenset(
     """
     a about above after again all am an and any are around as at be because been before
@@ -80,6 +90,7 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "").lower() == "true",
     DEMO_MODE=os.environ.get("DEMO_MODE", "").lower() == "true",
+    LOCAL_AUTH_DISABLED=os.environ.get("LOCAL_AUTH_DISABLED", "").lower() == "true",
     PASSWORD_RESET_TOKEN_TTL_SECONDS=1800,
     PASSWORD_RESET_DEV_MODE=os.environ.get("PASSWORD_RESET_DEV_MODE", "").lower() == "true",
     PUBLIC_BASE_URL=os.environ.get("PUBLIC_BASE_URL", "http://127.0.0.1:5000").rstrip("/"),
@@ -213,6 +224,69 @@ def protect_state_changing_requests():
             if request.path.startswith("/api/") or request.is_json:
                 return jsonify(error="Your session expired. Refresh and try again."), 400
             abort(400, description="Invalid form token. Refresh the page and try again.")
+
+
+def local_auth_bypass_enabled():
+    if not app.config["LOCAL_AUTH_DISABLED"] or app.config["DEMO_MODE"]:
+        return False
+    try:
+        request_host = urlsplit(f"//{request.host}").hostname
+        remote_is_loopback = ipaddress.ip_address(request.remote_addr).is_loopback
+    except (TypeError, ValueError):
+        return False
+    return request_host in {"localhost", "127.0.0.1", "::1"} and remote_is_loopback
+
+
+@app.before_request
+def configure_local_development_session():
+    if session.get("local_auth") and not local_auth_bypass_enabled():
+        session.clear()
+        csrf_token()
+
+    if not local_auth_bypass_enabled():
+        return None
+
+    try:
+        db = get_db()
+        user = db.execute(
+            "SELECT id, name, email FROM users WHERE email = ?",
+            ("local-development@localhost.invalid",),
+        ).fetchone()
+        if user is None:
+            with db:
+                db.execute(
+                    """
+                    INSERT OR IGNORE INTO users (name, email, password_hash)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        "Local user",
+                        "local-development@localhost.invalid",
+                        generate_password_hash(secrets.token_urlsafe(32)),
+                    ),
+                )
+            user = db.execute(
+                "SELECT id, name, email FROM users WHERE email = ?",
+                ("local-development@localhost.invalid",),
+            ).fetchone()
+        if user is None:
+            raise sqlite3.IntegrityError("Local development user could not be initialized.")
+    except sqlite3.Error:
+        app.logger.exception("Local development session initialization failed")
+        return jsonify(error="The local session could not be started. Please try again."), 503
+
+    session.update(
+        local_auth=True,
+        user_id=user["id"],
+        user_name=user["name"],
+        user_email=user["email"],
+    )
+    return None
+
+
+@app.context_processor
+def inject_local_auth_state():
+    return {"local_auth_disabled": local_auth_bypass_enabled()}
 
 
 def login_required(view):
@@ -380,12 +454,8 @@ def product_id_matches_query(product_id, query):
 
 def search_vector_chunks(query, limit=None):
     query_vector = vectorize_text(query)
-    if not any(query_vector):
-        return []
     query_terms = set(retrieval_terms(query))
-    if not query_terms:
-        return []
-    minimum_overlap = minimum_term_overlap(len(query_terms))
+    minimum_overlap = minimum_term_overlap(len(query_terms)) if query_terms else 1
 
     rows = get_db().execute(
         """
@@ -396,22 +466,43 @@ def search_vector_chunks(query, limit=None):
         ORDER BY v.source_id, v.chunk_index
         """
     ).fetchall()
+    has_gemini_vectors = any(
+        len(row["vector"]) == GEMINI_EMBEDDING_BYTES for row in rows
+    )
+    gemini_query_vector = None
+    if has_gemini_vectors:
+        if not gemini_api_key():
+            raise EmbeddingError(
+                "GEMINI_API_KEY is required to search Gemini-indexed documents."
+            )
+        gemini_query_vector = gemini_embeddings([query], "RETRIEVAL_QUERY")[0]
+
     matches = []
     for row in rows:
-        similarity = cosine_similarity(query_vector, row["vector"])
+        is_gemini_vector = len(row["vector"]) == GEMINI_EMBEDDING_BYTES
+        if is_gemini_vector:
+            similarity = cosine_similarity(gemini_query_vector, row["vector"])
+        else:
+            if not query_terms or not any(query_vector):
+                continue
+            similarity = cosine_similarity(query_vector, row["vector"])
         product_id = product_id_from_chunk(row["text"]) if row["source_type"] == "product_csv" else None
         exact_match = product_id_matches_query(product_id, query)
         document_terms = set(retrieval_terms(row["text"]))
         overlap = query_terms.intersection(document_terms)
         complete_lexical_match = query_terms.issubset(document_terms)
-        if not exact_match and (
-            len(overlap) < minimum_overlap
-            or (
-                similarity < VECTOR_SIMILARITY_THRESHOLD
-                and not complete_lexical_match
-            )
-        ):
-            continue
+        if not exact_match:
+            if is_gemini_vector:
+                if similarity < GEMINI_SIMILARITY_THRESHOLD:
+                    continue
+            elif (
+                len(overlap) < minimum_overlap
+                or (
+                    similarity < VECTOR_SIMILARITY_THRESHOLD
+                    and not complete_lexical_match
+                )
+            ):
+                continue
         matches.append(
             {
                 "id": f"{row['source_type']}:{row['source_id']}:{row['chunk_index']}",
@@ -422,7 +513,11 @@ def search_vector_chunks(query, limit=None):
                 "score": (
                     1.0
                     if exact_match
-                    else max(similarity, len(overlap) / len(query_terms))
+                    else (
+                        similarity
+                        if is_gemini_vector
+                        else max(similarity, len(overlap) / len(query_terms))
+                    )
                 ),
                 "similarity": similarity,
                 "exact_match": exact_match,
@@ -854,7 +949,7 @@ def login():
 @login_required
 def logout():
     session.clear()
-    return redirect(url_for("login"))
+    return redirect(url_for("vij_ai") if local_auth_bypass_enabled() else url_for("login"))
 
 
 @app.get("/vij-ai")
@@ -1190,6 +1285,9 @@ def read_ingestion_upload(expected_extension):
 
 
 def replace_ingestion_source(db, source_type, filename, uploaded_by, products, chunks):
+    chunk_vectors = embed_documents([text for _page, text in chunks])
+    if len(chunk_vectors) != len(chunks):
+        raise EmbeddingError("Embedding service returned an incomplete document index.")
     with db:
         db.execute(
             "DELETE FROM ingestion_sources WHERE source_type = ? AND filename = ?",
@@ -1232,8 +1330,10 @@ def replace_ingestion_source(db, source_type, filename, uploaded_by, products, c
                 VALUES (?, ?, ?, ?, ?)
                 """,
                 [
-                    (source_id, index, page_number, text, vectorize_text(text))
-                    for index, (page_number, text) in enumerate(chunks)
+                    (source_id, index, page_number, text, vector)
+                    for index, ((page_number, text), vector) in enumerate(
+                        zip(chunks, chunk_vectors)
+                    )
                 ],
             )
     return source_id
@@ -1251,6 +1351,11 @@ def ingest_policy_pdf():
     try:
         source_id = replace_ingestion_source(
             get_db(), "policy_pdf", filename, session["user_id"], [], chunks
+        )
+    except EmbeddingError:
+        return unavailable_response(
+            "The PDF could not be indexed right now. No changes were made; please try again.",
+            "PDF embedding generation failed",
         )
     except sqlite3.Error:
         return unavailable_response(
@@ -1277,6 +1382,11 @@ def ingest_product_csv():
     try:
         source_id = replace_ingestion_source(
             get_db(), "product_csv", filename, session["user_id"], products, chunks
+        )
+    except EmbeddingError:
+        return unavailable_response(
+            "The product CSV could not be indexed right now. No changes were made; please try again.",
+            "Product CSV embedding generation failed",
         )
     except sqlite3.Error:
         return unavailable_response(
