@@ -4,6 +4,16 @@ A lightweight employee-support chatbot built with Python, Flask, and SQLite. Emp
 
 See [SPEC.md](SPEC.md) for the original brief, requirements, acceptance checks, limitations, and current verification status.
 
+## Project structure
+
+- `config/` contains environment-backed application settings.
+- `ingestion/` contains document parsing, PDF/CSV ingestion, and embedding/vector helpers.
+- `retrieval/` contains keyword/vector search and result ranking.
+- `api/` contains authenticated API handlers and route registration.
+- `tests/unit/` contains the unit test suite.
+
+The original `ingestion` and `embeddings` import names remain available as compatibility exports.
+
 ## Run locally
 
 1. Install Python 3.10 or later.
@@ -18,7 +28,7 @@ See [SPEC.md](SPEC.md) for the original brief, requirements, acceptance checks, 
 
    ```powershell
    pip install -r requirements.txt
-   python app.py
+   python -m api
    ```
 
 4. Optional: copy `.env.example` to `.env` and add a newly generated Gemini API key to enable semantic embeddings for PDF and CSV imports. Without a key, the app continues using local lexical vectors.

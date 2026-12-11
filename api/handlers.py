@@ -28,6 +28,12 @@ def _get_db():
     return get_db()
 
 
+def _replace_ingestion_source(*args):
+    from app import replace_ingestion_source
+
+    return replace_ingestion_source(*args)
+
+
 def list_conversations():
     rows = _get_db().execute(
         """
@@ -396,7 +402,7 @@ def ingest_policy_pdf():
     except IngestionError as exc:
         return jsonify(error=str(exc)), 400
     try:
-        source_id = replace_ingestion_source(
+        source_id = _replace_ingestion_source(
             _get_db(), "policy_pdf", filename, session["user_id"], [], chunks
         )
     except EmbeddingError:
@@ -425,7 +431,7 @@ def ingest_product_csv():
         return jsonify(error=str(exc)), 400
     chunks = [(None, product_text(product)) for product in products]
     try:
-        source_id = replace_ingestion_source(
+        source_id = _replace_ingestion_source(
             _get_db(), "product_csv", filename, session["user_id"], products, chunks
         )
     except EmbeddingError:
