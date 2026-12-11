@@ -638,6 +638,11 @@ def legacy_chat():
     return redirect(url_for("vij_ai"))
 
 
+@app.get("/vij-ai.")
+def punctuation_chat_alias():
+    return redirect(url_for("vij_ai"))
+
+
 register_routes(app)
 
 
