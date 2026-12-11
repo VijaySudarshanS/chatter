@@ -1,0 +1,327 @@
+import re
+from bisect import bisect_left
+
+from config import (
+    GEMINI_SIMILARITY_THRESHOLD,
+    MULTI_SOURCE_REQUEST_RE,
+    RETRIEVAL_STOPWORDS,
+    VECTOR_SIMILARITY_THRESHOLD,
+)
+from ingestion import (
+    cosine_similarity,
+    vector_tokens,
+    vectorize_text,
+)
+from ingestion.embeddings import GEMINI_EMBEDDING_BYTES, gemini_api_key, gemini_embeddings
+
+
+def tokenize(text):
+    return re.findall(r"[a-z0-9][a-z0-9'-]*", text.lower())
+
+
+def retrieval_terms(text):
+    return [term for term in vector_tokens(text) if term not in RETRIEVAL_STOPWORDS]
+
+
+def minimum_term_overlap(query_term_count):
+    if query_term_count <= 1:
+        return 1
+    return max(2, (query_term_count + 3) // 4)
+
+
+def retrieval_snippet(text, query, max_chars=700):
+    content = re.sub(r"\s+", " ", text).strip()
+    if len(content) <= max_chars:
+        return content
+
+    terms = set(retrieval_terms(query))
+    if not terms:
+        return content[:max_chars].rstrip() + "..."
+
+    positions = [
+        (match.start(), match.group())
+        for match in re.finditer(r"[a-z0-9]+", content.casefold())
+        if match.group() in terms
+    ]
+    if not positions:
+        return content[:max_chars].rstrip() + "..."
+
+    starts = sorted(
+        {
+            max(0, position - max_chars // 3)
+            for position, _term in positions
+        }
+    )
+    position_offsets = [position for position, _term in positions]
+    best_start = starts[0]
+    best_score = (-1, -1, 0)
+    for start in starts:
+        first = bisect_left(position_offsets, start)
+        last = bisect_left(position_offsets, start + max_chars)
+        window_positions = positions[first:last]
+        score = (
+            len({term for _position, term in window_positions}),
+            len(window_positions),
+            -start,
+        )
+        if score > best_score:
+            best_score = score
+            best_start = start
+
+    if best_start:
+        boundary = content.find(" ", best_start)
+        if boundary != -1:
+            best_start = boundary + 1
+    end = min(len(content), best_start + max_chars)
+    if end < len(content):
+        boundary = content.rfind(" ", best_start, end)
+        if boundary > best_start:
+            end = boundary
+    return (
+        ("..." if best_start else "")
+        + content[best_start:end].strip()
+        + ("..." if end < len(content) else "")
+    )
+
+
+def document_sections(content):
+    sections = []
+    for paragraph in re.split(r"\n\s*\n", content.strip()):
+        paragraph = re.sub(r"\s+", " ", paragraph).strip()
+        if not paragraph:
+            continue
+        while len(paragraph) > 900:
+            split_at = paragraph.rfind(" ", 0, 900)
+            if split_at < 1:
+                split_at = 900
+            sections.append(paragraph[:split_at].strip())
+            paragraph = paragraph[split_at:].strip()
+        sections.append(paragraph)
+    return sections
+
+
+def search_documents(query, limit=None):
+    terms = set(retrieval_terms(query))
+    if not terms:
+        return []
+
+    from app import get_db
+
+    minimum_overlap = minimum_term_overlap(len(terms))
+    rows = get_db().execute("SELECT id, title, content FROM documents").fetchall()
+    matches = []
+    for document in rows:
+        for section in document_sections(document["content"]):
+            words = vector_tokens(section)
+            word_set = set(words)
+            overlap = terms & word_set
+            if len(overlap) < minimum_overlap:
+                continue
+            score = len(overlap) / len(terms) + min(
+                sum(words.count(term) for term in overlap), 5
+            ) * 0.02
+            if query.strip().lower() in section.lower():
+                score += 1
+            matches.append(
+                {
+                    "id": document["id"],
+                    "title": document["title"],
+                    "snippet": retrieval_snippet(section, query),
+                    "score": score,
+                }
+            )
+    matches.sort(key=lambda result: result["score"], reverse=True)
+    unique_matches = []
+    seen_documents = set()
+    for match in matches:
+        if match["id"] in seen_documents:
+            continue
+        seen_documents.add(match["id"])
+        unique_matches.append(match)
+        if limit is not None and len(unique_matches) >= limit:
+            break
+    return unique_matches
+
+
+def product_id_from_chunk(text):
+    first_line = text.splitlines()[0] if text else ""
+    prefix = "Product ID: "
+    if first_line.startswith(prefix):
+        return first_line[len(prefix) :].strip()
+    return None
+
+
+def product_id_matches_query(product_id, query):
+    if not product_id:
+        return False
+    parts = re.findall(r"[A-Za-z0-9]+", product_id)
+    if not parts:
+        return False
+    identifier_pattern = r"[\W_]*".join(re.escape(part) for part in parts)
+    pattern = rf"(?<![A-Za-z0-9]){identifier_pattern}(?![A-Za-z0-9])"
+    return re.search(pattern, query, flags=re.IGNORECASE) is not None
+
+
+def search_vector_chunks(query, limit=None):
+    query_vector = vectorize_text(query)
+    query_terms = set(retrieval_terms(query))
+    minimum_overlap = minimum_term_overlap(len(query_terms)) if query_terms else 1
+
+    from app import get_db
+
+    rows = get_db().execute(
+        """
+        SELECT v.source_id, v.chunk_index, v.page_number, v.text, v.vector,
+               s.source_type, s.filename
+        FROM vector_chunks AS v
+        JOIN ingestion_sources AS s ON s.id = v.source_id
+        ORDER BY v.source_id, v.chunk_index
+        """
+    ).fetchall()
+    has_gemini_vectors = any(
+        len(row["vector"]) == GEMINI_EMBEDDING_BYTES for row in rows
+    )
+    gemini_query_vector = None
+    if has_gemini_vectors:
+        if not gemini_api_key():
+            raise ValueError("GEMINI_API_KEY is required to search Gemini-indexed documents.")
+        gemini_query_vector = gemini_embeddings([query], "RETRIEVAL_QUERY")[0]
+
+    matches = []
+    for row in rows:
+        is_gemini_vector = len(row["vector"]) == GEMINI_EMBEDDING_BYTES
+        if is_gemini_vector:
+            similarity = cosine_similarity(gemini_query_vector, row["vector"])
+        else:
+            if not query_terms or not any(query_vector):
+                continue
+            similarity = cosine_similarity(query_vector, row["vector"])
+        product_id = product_id_from_chunk(row["text"]) if row["source_type"] == "product_csv" else None
+        exact_match = product_id_matches_query(product_id, query)
+        document_terms = set(retrieval_terms(row["text"]))
+        overlap = query_terms.intersection(document_terms)
+        complete_lexical_match = query_terms.issubset(document_terms)
+        if not exact_match:
+            if is_gemini_vector:
+                if similarity < GEMINI_SIMILARITY_THRESHOLD:
+                    continue
+            elif (
+                len(overlap) < minimum_overlap
+                or (
+                    similarity < VECTOR_SIMILARITY_THRESHOLD
+                    and not complete_lexical_match
+                )
+            ):
+                continue
+        matches.append(
+            {
+                "id": f"{row['source_type']}:{row['source_id']}:{row['chunk_index']}",
+                "source_id": row["source_id"],
+                "source_type": row["source_type"],
+                "title": row["filename"],
+                "snippet": retrieval_snippet(row["text"], query),
+                "score": (
+                    1.0
+                    if exact_match
+                    else (
+                        similarity
+                        if is_gemini_vector
+                        else max(similarity, len(overlap) / len(query_terms))
+                    )
+                ),
+                "similarity": similarity,
+                "exact_match": exact_match,
+                "page_number": row["page_number"],
+                "product_id": product_id,
+            }
+        )
+
+    matches.sort(
+        key=lambda item: (
+            not item["exact_match"],
+            -item["score"],
+            item["title"].casefold(),
+            item["page_number"] or 0,
+            (item["product_id"] or "").casefold(),
+        )
+    )
+    unique_matches = []
+    seen = set()
+    for match in matches:
+        if match["source_type"] == "policy_pdf":
+            key = (match["source_type"], match["source_id"], match["page_number"])
+        else:
+            key = (match["source_type"], match["source_id"], (match["product_id"] or "").casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_matches.append(match)
+        if limit is not None and len(unique_matches) >= limit:
+            break
+    return unique_matches
+
+
+def requests_multiple_sources(query):
+    return MULTI_SOURCE_REQUEST_RE.search(query) is not None
+
+
+def retrieve_context(query, limit=3):
+    vector_matches = search_vector_chunks(query)
+    text_matches = []
+    for match in search_documents(query):
+        text_matches.append(
+            {
+                "id": f"text:{match['id']}",
+                "source_id": match["id"],
+                "source_type": "text_document",
+                "title": match["title"],
+                "snippet": match["snippet"],
+                "score": min(match["score"], 1.0),
+                "similarity": None,
+                "exact_match": False,
+                "page_number": None,
+                "product_id": None,
+            }
+        )
+
+    results = vector_matches + text_matches
+    results.sort(
+        key=lambda item: (
+            not item["exact_match"],
+            -item["score"],
+            item["title"].casefold(),
+            item["page_number"] or 0,
+        )
+    )
+    if requests_multiple_sources(query):
+        source_matches = []
+        seen_sources = set()
+        for match in results:
+            source_key = (match["source_type"], match["source_id"])
+            if source_key in seen_sources:
+                continue
+            seen_sources.add(source_key)
+            source_matches.append(match)
+            if len(source_matches) >= limit:
+                break
+        results = source_matches
+    else:
+        results = results[:1]
+    for match in results:
+        match["citation"] = citation_for(match)
+    return results
+
+
+def citation_for(match):
+    if match["source_type"] == "policy_pdf":
+        return f"{match['title']}, page {match['page_number']}"
+    if match["source_type"] == "product_csv":
+        return f"{match['title']}, product ID {match['product_id']}"
+    return match["title"]
+
+
+def retrieval_query_error(query):
+    terms = tokenize(query)
+    if len("".join(terms)) < 2:
+        return "Enter at least two searchable letters or numbers."
+    return None

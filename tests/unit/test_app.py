@@ -17,6 +17,7 @@ from pypdf import PdfWriter
 
 import embeddings
 import ingestion
+from ingestion import embeddings as ingestion_embeddings
 
 DATABASE_PATH = Path(tempfile.gettempdir()) / f"relay-tests-{os.getpid()}.sqlite3"
 os.environ["DATABASE_PATH"] = str(DATABASE_PATH)
@@ -46,7 +47,7 @@ class EmployeeAssistantTests(unittest.TestCase):
             app, "gemini_api_key", return_value=""
         )
         self.ingestion_gemini_key_patch = mock.patch.object(
-            ingestion, "gemini_api_key", return_value=""
+            ingestion_embeddings, "gemini_api_key", return_value=""
         )
         self.app_gemini_key_patch.start()
         self.ingestion_gemini_key_patch.start()
@@ -283,11 +284,13 @@ class EmployeeAssistantTests(unittest.TestCase):
                 app, "gemini_api_key", return_value="unit-test-key-not-a-real-credential"
             ):
                 with mock.patch.object(
-                    ingestion,
+                    ingestion_embeddings,
                     "gemini_api_key",
                     return_value="unit-test-key-not-a-real-credential",
                 ):
-                    with mock.patch.object(embeddings, "urlopen", side_effect=fake_urlopen):
+                    with mock.patch.object(
+                        ingestion_embeddings, "urlopen", side_effect=fake_urlopen
+                    ):
                         uploaded = self.client.post(
                             "/api/ingest/policies",
                             data={

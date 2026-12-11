@@ -1,0 +1,2 @@
+class IngestionError(ValueError):
+    pass
