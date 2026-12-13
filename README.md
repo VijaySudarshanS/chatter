@@ -52,6 +52,8 @@ The SQLite database is created automatically at `instance/employee_assistant.sql
 
 - Stage 2 connects stored PDF/CSV vectors to chat and document search. Existing `.txt`, `.md`, and `.docx` uploads retain their keyword-search behavior.
 - Retrieval prioritizes exact product IDs. Gemini vectors enable semantic matching; the local fallback uses keyword-aware cosine similarity and requires meaningful term overlap. It uses one best-supported source by default; chat and document search use multiple distinct sources only when the query explicitly asks to compare or use multiple documents/sources.
+- Retrieval combines dense vector candidates with sparse BM25 keyword candidates using Reciprocal Rank Fusion. Tune `HYBRID_RRF_K`, `HYBRID_CANDIDATE_K`, `HYBRID_DENSE_WEIGHT`, and `HYBRID_SPARSE_WEIGHT` in `.env`.
+- Queries containing symbols, IDs, quotes, arrays, or other literal/code-like text bypass dense retrieval and use exact/raw-text or trigram matching. Configure `DENSE_SCORE_THRESHOLD`, `MIN_ANSWER_SCORE`, `LITERAL_TRIGRAM_THRESHOLD`, and `LITERAL_EXACT_CASE_SENSITIVE` in `.env`. Answers require both a score above `MIN_ANSWER_SCORE` and at least two meaningful normalized token overlaps, unless a literal match is verified.
 - Chat quotes retrieved source text and cites PDF page numbers or product IDs. It does not generate a paraphrased answer; if no evidence passes retrieval, it says no supported information was found. The local hashed vectors do not understand synonyms or reliably correct typos.
 - Employees can delete their own conversations from the sidebar; deleting one also deletes its messages.
 - Signed-in employees can delete shared sources from the source inventory; PDF/CSV deletion cascades to associated chunks, vectors, and product rows.

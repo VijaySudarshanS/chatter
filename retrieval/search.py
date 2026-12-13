@@ -231,6 +231,7 @@ def search_vector_chunks(query, limit=None):
                 ),
                 "similarity": similarity,
                 "exact_match": exact_match,
+                "complete_lexical_match": complete_lexical_match,
                 "page_number": row["page_number"],
                 "product_id": product_id,
             }
@@ -266,33 +267,83 @@ def requests_multiple_sources(query):
 
 
 def retrieve_context(query, limit=3):
-    vector_matches = search_vector_chunks(query)
-    text_matches = []
-    for match in search_documents(query):
-        text_matches.append(
-            {
-                "id": f"text:{match['id']}",
-                "source_id": match["id"],
-                "source_type": "text_document",
-                "title": match["title"],
-                "snippet": match["snippet"],
-                "score": min(match["score"], 1.0),
-                "similarity": None,
-                "exact_match": False,
-                "page_number": None,
-                "product_id": None,
-            }
+    from app import app, get_db
+    from .hybrid import (
+        DenseRetriever,
+        HybridRetriever,
+        LiteralRetriever,
+        SparseRetriever,
+        answer_gate,
+        is_literal_query,
+    )
+
+    if is_literal_query(query):
+        literal = LiteralRetriever(
+            get_db,
+            trigram_threshold=app.config["LITERAL_TRIGRAM_THRESHOLD"],
+            exact_case_sensitive=app.config["LITERAL_EXACT_CASE_SENSITIVE"],
+        )
+        hits = literal.retrieve(query, top_k=limit)
+    else:
+        hybrid = HybridRetriever(
+            DenseRetriever(
+                lambda text, top_k: search_vector_chunks(text, limit=top_k),
+                score_threshold=app.config["DENSE_SCORE_THRESHOLD"],
+            ),
+            SparseRetriever(get_db),
+            candidate_k=app.config["HYBRID_CANDIDATE_K"],
+            rrf_k=app.config["HYBRID_RRF_K"],
+            dense_weight=app.config["HYBRID_DENSE_WEIGHT"],
+            sparse_weight=app.config["HYBRID_SPARSE_WEIGHT"],
+        )
+        hits = hybrid.retrieve(query, top_k=limit)
+
+    if hits:
+        top_hit = hits[0]
+        top_passed, top_detail, overlap_count = answer_gate(
+            query,
+            top_hit,
+            min_answer_score=app.config["MIN_ANSWER_SCORE"],
+        )
+        raw_score = max(top_hit.raw_scores.values(), default=top_hit.score)
+        app.logger.warning(
+            "RAG answer gate: query=%r doc_id=%s raw_score=%s "
+            "retrieval_score=%s overlap_count=%s gate_reason=%s gate_detail=%s",
+            query,
+            top_hit.key,
+            round(raw_score, 6),
+            round(top_hit.score, 6),
+            overlap_count,
+            "passed" if top_passed else "abstained",
+            top_detail,
+        )
+        if not top_passed:
+            hits = []
+        else:
+            hits = [
+                hit
+                for hit in hits
+                if answer_gate(
+                    query,
+                    hit,
+                    min_answer_score=app.config["MIN_ANSWER_SCORE"],
+                )[0]
+            ]
+    else:
+        app.logger.warning(
+            "RAG answer gate: query=%r doc_id=%s raw_score=%s "
+            "retrieval_score=%s overlap_count=%s gate_reason=%s gate_detail=%s",
+            query,
+            None,
+            None,
+            None,
+            0,
+            "abstained",
+            "no_candidates",
         )
 
-    results = vector_matches + text_matches
-    results.sort(
-        key=lambda item: (
-            not item["exact_match"],
-            -item["score"],
-            item["title"].casefold(),
-            item["page_number"] or 0,
-        )
-    )
+    results = [hit.as_result() for hit in hits]
+
     if requests_multiple_sources(query):
         source_matches = []
         seen_sources = set()

@@ -226,6 +226,117 @@ class EmployeeAssistantTests(unittest.TestCase):
         history = self.client.get(f"/api/conversations/{response.json['conversation_id']}")
         self.assertEqual(len(history.json["messages"]), 2)
 
+    def test_literal_search_uses_raw_text_without_dense_fallback(self):
+        self.register("Alex Morgan", "alex@example.com")
+        uploaded = self.client.post(
+            "/api/documents",
+            data={
+                "document": (
+                    io.BytesIO(b'Use ["leave", "policy"] as the exact array.'),
+                    "code-guide.txt",
+                )
+            },
+            headers={"X-CSRF-Token": self.token_from_session()},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(uploaded.status_code, 201)
+
+        with mock.patch(
+            "retrieval.search.search_vector_chunks",
+            side_effect=AssertionError("dense retrieval should not run"),
+        ):
+            absent = self.client.get(
+                "/api/search",
+                query_string={"q": "ZZZ_999_NO_DOC"},
+            )
+            literal = self.client.get(
+                "/api/search",
+                query_string={"q": '["leave", "policy"]'},
+            )
+
+        self.assertEqual(absent.status_code, 200)
+        self.assertEqual(absent.json["results"], [])
+        self.assertEqual(literal.status_code, 200)
+        self.assertEqual(literal.json["results"][0]["title"], "code-guide.txt")
+
+    def test_unrelated_single_word_abstains_without_source_citation(self):
+        self.register("Alex Morgan", "alex@example.com")
+        unrelated_dense_hit = {
+            "source_type": "policy_pdf",
+            "source_id": 7,
+            "title": "leave-policy.pdf",
+            "snippet": "Paid leave requires manager approval.",
+            "text": "Paid leave requires manager approval.",
+            "score": 0.20,
+            "similarity": 0.20,
+            "exact_match": False,
+            "page_number": 1,
+            "product_id": None,
+        }
+        with mock.patch.dict(app.app.config, {"DENSE_SCORE_THRESHOLD": 0.10}):
+            with self.assertLogs(app.app.logger.name, level="INFO") as logged:
+                with mock.patch(
+                    "retrieval.search.search_vector_chunks",
+                    return_value=[unrelated_dense_hit],
+                ), mock.patch(
+                    "retrieval.hybrid.SparseRetriever.retrieve",
+                    return_value=[],
+                ):
+                    response = self.client.post(
+                        "/api/chat",
+                        json={"message": "banana"},
+                        headers={"X-CSRF-Token": self.token_from_session()},
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["sources"], [])
+        self.assertIn("couldn’t find supporting information", response.json["answer"])
+        gate_log = "\n".join(logged.output)
+        self.assertIn("query='banana'", gate_log)
+        self.assertIn("doc_id=policy_pdf:7:1", gate_log)
+        self.assertIn("gate_reason=abstained", gate_log)
+
+    def test_off_topic_prose_abstains_without_source_citation(self):
+        self.register("Alex Morgan", "alex@example.com")
+        unrelated_dense_hit = {
+            "source_type": "policy_pdf",
+            "source_id": 8,
+            "title": "AADK1.pdf",
+            "snippet": "AADK1 contains an unrelated internal document.",
+            "text": "AADK1 contains an unrelated internal document.",
+            "score": 0.95,
+            "similarity": 0.95,
+            "exact_match": False,
+            "page_number": 1,
+            "product_id": None,
+        }
+        query = (
+            "This is aspect of time which also can be interpreted as life "
+            "with respect tothe aspect of time"
+        )
+        with mock.patch.dict(app.app.config, {"DENSE_SCORE_THRESHOLD": 0.10}):
+            with self.assertLogs(app.app.logger.name, level="INFO") as logged:
+                with mock.patch(
+                    "retrieval.search.search_vector_chunks",
+                    return_value=[unrelated_dense_hit],
+                ), mock.patch(
+                    "retrieval.hybrid.SparseRetriever.retrieve",
+                    return_value=[],
+                ):
+                    response = self.client.post(
+                        "/api/chat",
+                        json={"message": query},
+                        headers={"X-CSRF-Token": self.token_from_session()},
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["sources"], [])
+        self.assertIn("couldn’t find supporting information", response.json["answer"])
+        gate_log = "\n".join(logged.output)
+        self.assertIn("overlap_count=0", gate_log)
+        self.assertIn("gate_reason=abstained", gate_log)
+        self.assertIn("insufficient_overlap", gate_log)
+
     def test_vector_retrieval_uses_vector_tokenization_for_hyphenated_queries(self):
         self.register("Alex Morgan", "alex@example.com")
         uploaded = self.client.post(
@@ -245,7 +356,7 @@ class EmployeeAssistantTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["results"][0]["title"], "leave-policy.pdf")
 
-    def test_gemini_embeddings_retrieve_semantically_related_pdf_content(self):
+    def test_gemini_embeddings_do_not_bypass_answer_gate_without_overlap(self):
         self.register("Alex Morgan", "alex@example.com")
 
         class EmbeddingResponse:
@@ -312,8 +423,7 @@ class EmployeeAssistantTests(unittest.TestCase):
                         )
 
         self.assertEqual(result.status_code, 200, result.json)
-        self.assertEqual(result.json["results"][0]["title"], "remote-work.pdf")
-        self.assertEqual(result.json["results"][0]["similarity"], 1.0)
+        self.assertEqual(result.json["results"], [])
         self.assertEqual(
             [request["taskType"] for request in requests_seen],
             ["RETRIEVAL_DOCUMENT", "RETRIEVAL_QUERY"],

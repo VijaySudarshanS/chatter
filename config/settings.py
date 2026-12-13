@@ -16,6 +16,16 @@ MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_DOCUMENT_BYTES + 64 * 1024
 VECTOR_SIMILARITY_THRESHOLD = 0.10
 GEMINI_SIMILARITY_THRESHOLD = 0.30
+HYBRID_RRF_K = 60
+HYBRID_CANDIDATE_K = 20
+HYBRID_DENSE_WEIGHT = 1.0
+HYBRID_SPARSE_WEIGHT = 1.0
+DENSE_SCORE_THRESHOLD = 0.30
+MIN_ANSWER_SCORE = 0.01
+LITERAL_TRIGRAM_THRESHOLD = 0.50
+LITERAL_EXACT_CASE_SENSITIVE = False
+RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "")
+RAG_INGEST_QUEUE = os.environ.get("RAG_INGEST_QUEUE", "rag-ingest")
 RETRIEVAL_STOPWORDS = frozenset(
     """
     a about above after again all am an and any are around as at be because been before
@@ -58,4 +68,33 @@ def build_app_config():
         "SMTP_USERNAME": os.environ.get("SMTP_USERNAME", ""),
         "SMTP_PASSWORD": os.environ.get("SMTP_PASSWORD", ""),
         "SMTP_FROM": os.environ.get("SMTP_FROM", ""),
+        "HYBRID_RRF_K": int(os.environ.get("HYBRID_RRF_K", str(HYBRID_RRF_K))),
+        "HYBRID_CANDIDATE_K": int(
+            os.environ.get("HYBRID_CANDIDATE_K", str(HYBRID_CANDIDATE_K))
+        ),
+        "HYBRID_DENSE_WEIGHT": float(
+            os.environ.get("HYBRID_DENSE_WEIGHT", str(HYBRID_DENSE_WEIGHT))
+        ),
+        "HYBRID_SPARSE_WEIGHT": float(
+            os.environ.get("HYBRID_SPARSE_WEIGHT", str(HYBRID_SPARSE_WEIGHT))
+        ),
+        "DENSE_SCORE_THRESHOLD": float(
+            os.environ.get("DENSE_SCORE_THRESHOLD", str(DENSE_SCORE_THRESHOLD))
+        ),
+        "MIN_ANSWER_SCORE": float(
+            os.environ.get("MIN_ANSWER_SCORE", str(MIN_ANSWER_SCORE))
+        ),
+        "LITERAL_TRIGRAM_THRESHOLD": float(
+            os.environ.get(
+                "LITERAL_TRIGRAM_THRESHOLD",
+                str(LITERAL_TRIGRAM_THRESHOLD),
+            )
+        ),
+        "LITERAL_EXACT_CASE_SENSITIVE": os.environ.get(
+            "LITERAL_EXACT_CASE_SENSITIVE",
+            str(LITERAL_EXACT_CASE_SENSITIVE),
+        ).lower()
+        == "true",
+        "RABBITMQ_URL": os.environ.get("RABBITMQ_URL", RABBITMQ_URL),
+        "RAG_INGEST_QUEUE": os.environ.get("RAG_INGEST_QUEUE", RAG_INGEST_QUEUE),
     }

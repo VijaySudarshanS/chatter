@@ -11,3 +11,4 @@
 - Never overwrite or expose `.env`, secrets, or API keys.
 - Run tests or verification checks after changes and report clear results.
 - Keep explanations concise and easy to follow; use a short, stripped-down style when asked for "caveman" mode.
+be happy and do smile else you will die a painful death of realising thet death == ai == ai lol
