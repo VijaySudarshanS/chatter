@@ -20,6 +20,7 @@ from ingestion import (
 from retrieval import citation_for, retrieve_context, retrieval_query_error
 
 from .errors import unavailable_response
+from api.rabbit import publish_ingest_job
 
 
 def _get_db():
@@ -340,8 +341,26 @@ def read_ingestion_upload(expected_extension):
 
 
 def replace_ingestion_source(db, source_type, filename, uploaded_by, products, chunks):
-    chunk_vectors = embed_documents([text for _page, text in chunks])
-    if len(chunk_vectors) != len(chunks):
+    normalized_chunks = []
+    for chunk in chunks:
+        if isinstance(chunk, dict):
+            normalized_chunks.append(
+                (chunk.get("page_number", chunk.get("page")), str(chunk.get("text", "")))
+            )
+        elif isinstance(chunk, (tuple, list)):
+            if len(chunk) >= 3:
+                normalized_chunks.append((chunk[1], str(chunk[2])))
+            elif len(chunk) == 2:
+                normalized_chunks.append((chunk[0], str(chunk[1])))
+            elif len(chunk) == 1:
+                normalized_chunks.append((None, str(chunk[0])))
+            else:
+                normalized_chunks.append((None, ""))
+        else:
+            normalized_chunks.append((None, str(chunk)))
+
+    chunk_vectors = embed_documents([text for _page, text in normalized_chunks])
+    if len(chunk_vectors) != len(normalized_chunks):
         raise EmbeddingError("Embedding service returned an incomplete document index.")
     with db:
         db.execute(
@@ -377,7 +396,7 @@ def replace_ingestion_source(db, source_type, filename, uploaded_by, products, c
                     for row_number, product in enumerate(products, start=2)
                 ],
             )
-        if chunks:
+        if normalized_chunks:
             db.executemany(
                 """
                 INSERT INTO vector_chunks
@@ -387,7 +406,7 @@ def replace_ingestion_source(db, source_type, filename, uploaded_by, products, c
                 [
                     (source_id, index, page_number, text, vector)
                     for index, ((page_number, text), vector) in enumerate(
-                        zip(chunks, chunk_vectors)
+                        zip(normalized_chunks, chunk_vectors)
                     )
                 ],
             )
@@ -398,29 +417,37 @@ def ingest_policy_pdf():
     try:
         filename, raw_content = read_ingestion_upload(".pdf")
         pages = extract_policy_pages(raw_content)
-        chunks = chunk_policy_pages(pages)
     except IngestionError as exc:
         return jsonify(error=str(exc)), 400
+
+    upload_dir = Path("instance") / "pending_pdfs"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    pending_path = upload_dir / filename
+    pending_path.write_bytes(raw_content)
+
     try:
-        source_id = _replace_ingestion_source(
-            _get_db(), "policy_pdf", filename, session["user_id"], [], chunks
+        publish_ingest_job(
+            {
+                "source_type": "policy_pdf",
+                "filename": filename,
+                "file_path": str(pending_path),
+                "uploaded_by": session["user_id"],
+                "pages": len(pages),
+            }
         )
-    except EmbeddingError:
+    except Exception:
+        current_app.logger.exception("Failed to enqueue policy PDF job")
         return unavailable_response(
-            "The PDF could not be indexed right now. No changes were made; please try again.",
-            "PDF embedding generation failed",
+            "The PDF could not be queued right now. No changes were made; please try again.",
+            "PDF queue publish failed",
         )
-    except sqlite3.Error:
-        return unavailable_response(
-            "The PDF could not be saved. No changes were made; please try again.",
-            "PDF ingestion persistence failed",
-        )
+
     return jsonify(
-        message=f"Imported {len(pages)} PDF page(s) and stored {len(chunks)} vector chunk(s).",
-        source_id=source_id,
+        message=f"Queued {filename} ({len(pages)} page(s)) for background indexing.",
+        status="queued",
+        filename=filename,
         pages=len(pages),
-        chunks=len(chunks),
-    ), 201
+    ), 202
 
 
 def ingest_product_csv():
