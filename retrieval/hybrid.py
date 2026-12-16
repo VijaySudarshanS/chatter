@@ -8,7 +8,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from config import RETRIEVAL_STOPWORDS
 from ingestion import vector_tokens
 
-from .search import retrieval_snippet, retrieval_terms
+from .search import retrieval_snippet
 
 
 def normalize_document_key(
@@ -143,7 +143,8 @@ def answer_gate(
     overlap_count = len(query_terms.intersection(source_terms))
     if hit.score <= minimum_score:
         return False, "score_below_min", overlap_count
-    if overlap_count < 2:
+    required_overlap = 1 if len(query_terms) <= 1 else 2
+    if overlap_count < required_overlap:
         return False, "insufficient_overlap", overlap_count
     return True, "passed", overlap_count
 

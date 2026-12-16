@@ -167,7 +167,7 @@ def search_vector_chunks(query, limit=None):
     query_terms = set(retrieval_terms(query))
     minimum_overlap = minimum_term_overlap(len(query_terms)) if query_terms else 1
 
-    from app import get_db
+    from app import app, get_db
 
     rows = get_db().execute(
         """
@@ -182,37 +182,69 @@ def search_vector_chunks(query, limit=None):
         len(row["vector"]) == GEMINI_EMBEDDING_BYTES for row in rows
     )
     gemini_query_vector = None
-    if has_gemini_vectors:
-        if not gemini_api_key():
-            raise ValueError("GEMINI_API_KEY is required to search Gemini-indexed documents.")
-        gemini_query_vector = gemini_embeddings([query], "RETRIEVAL_QUERY")[0]
+    if has_gemini_vectors and gemini_api_key():
+        try:
+            gemini_query_vector = gemini_embeddings([query], "RETRIEVAL_QUERY")[0]
+        except Exception:
+            app.logger.warning(
+                "Gemini query embedding failed; falling back to local vector/lexical matching"
+            )
+            gemini_query_vector = None
 
+    normalized_query = " ".join(query.strip().casefold().split())
     matches = []
     for row in rows:
-        is_gemini_vector = len(row["vector"]) == GEMINI_EMBEDDING_BYTES
+        is_gemini_vector = (
+            len(row["vector"]) == GEMINI_EMBEDDING_BYTES
+            and gemini_query_vector is not None
+        )
         if is_gemini_vector:
             similarity = cosine_similarity(gemini_query_vector, row["vector"])
-        else:
-            if not query_terms or not any(query_vector):
-                continue
+        elif len(row["vector"]) == len(query_vector) and any(query_vector):
             similarity = cosine_similarity(query_vector, row["vector"])
-        product_id = product_id_from_chunk(row["text"]) if row["source_type"] == "product_csv" else None
+        else:
+            similarity = 0.0
+
+        product_id = (
+            product_id_from_chunk(row["text"])
+            if row["source_type"] == "product_csv"
+            else None
+        )
         exact_match = product_id_matches_query(product_id, query)
         document_terms = set(retrieval_terms(row["text"]))
         overlap = query_terms.intersection(document_terms)
-        complete_lexical_match = query_terms.issubset(document_terms)
+        complete_lexical_match = bool(query_terms) and query_terms.issubset(document_terms)
+        substring_match = (
+            bool(normalized_query)
+            and normalized_query in " ".join(row["text"].casefold().split())
+        )
+
         if not exact_match:
             if is_gemini_vector:
-                if similarity < GEMINI_SIMILARITY_THRESHOLD:
+                if similarity < GEMINI_SIMILARITY_THRESHOLD and not (
+                    complete_lexical_match or substring_match
+                ):
                     continue
-            elif (
-                len(overlap) < minimum_overlap
-                or (
-                    similarity < VECTOR_SIMILARITY_THRESHOLD
-                    and not complete_lexical_match
-                )
-            ):
-                continue
+            else:
+                has_sufficient_overlap = bool(query_terms) and len(overlap) >= minimum_overlap
+                if not (
+                    has_sufficient_overlap
+                    or complete_lexical_match
+                    or substring_match
+                    or similarity >= VECTOR_SIMILARITY_THRESHOLD
+                ):
+                    continue
+
+        lexical_ratio = (len(overlap) / len(query_terms)) if query_terms else 0.0
+        score = (
+            1.0
+            if exact_match
+            else max(
+                similarity,
+                lexical_ratio,
+                0.75 if substring_match else 0.0,
+            )
+        )
         matches.append(
             {
                 "id": f"{row['source_type']}:{row['source_id']}:{row['chunk_index']}",
@@ -220,17 +252,9 @@ def search_vector_chunks(query, limit=None):
                 "source_type": row["source_type"],
                 "title": row["filename"],
                 "snippet": retrieval_snippet(row["text"], query),
-                "score": (
-                    1.0
-                    if exact_match
-                    else (
-                        similarity
-                        if is_gemini_vector
-                        else max(similarity, len(overlap) / len(query_terms))
-                    )
-                ),
+                "score": score,
                 "similarity": similarity,
-                "exact_match": exact_match,
+                "exact_match": exact_match or substring_match,
                 "complete_lexical_match": complete_lexical_match,
                 "page_number": row["page_number"],
                 "product_id": product_id,
@@ -252,7 +276,11 @@ def search_vector_chunks(query, limit=None):
         if match["source_type"] == "policy_pdf":
             key = (match["source_type"], match["source_id"], match["page_number"])
         else:
-            key = (match["source_type"], match["source_id"], (match["product_id"] or "").casefold())
+            key = (
+                match["source_type"],
+                match["source_id"],
+                (match["product_id"] or "").casefold(),
+            )
         if key in seen:
             continue
         seen.add(key)
