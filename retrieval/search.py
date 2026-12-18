@@ -193,6 +193,7 @@ def search_vector_chunks(query, limit=None):
 
     normalized_query = " ".join(query.strip().casefold().split())
     matches = []
+    gemini_chunk_scores = []
     for row in rows:
         is_gemini_vector = (
             len(row["vector"]) == GEMINI_EMBEDDING_BYTES
@@ -200,6 +201,17 @@ def search_vector_chunks(query, limit=None):
         )
         if is_gemini_vector:
             similarity = cosine_similarity(gemini_query_vector, row["vector"])
+            gemini_chunk_scores.append(
+                {
+                    "chunk_id": row["chunk_index"],
+                    "source_id": row["source_id"],
+                    "page_number": row["page_number"],
+                    "product_id": product_id_from_chunk(row["text"])
+                    if row["source_type"] == "product_csv"
+                    else None,
+                    "similarity": round(similarity, 6),
+                }
+            )
         elif len(row["vector"]) == len(query_vector) and any(query_vector):
             similarity = cosine_similarity(query_vector, row["vector"])
         else:
@@ -259,6 +271,16 @@ def search_vector_chunks(query, limit=None):
                 "page_number": row["page_number"],
                 "product_id": product_id,
             }
+        )
+
+    if gemini_chunk_scores:
+        gemini_chunk_scores.sort(
+            key=lambda item: (-item["similarity"], item["source_id"], item["chunk_id"])
+        )
+        app.logger.debug(
+            "RAG Gemini chunk scores after query embedding: query=%r candidates=%s",
+            query,
+            gemini_chunk_scores[:20],
         )
 
     matches.sort(

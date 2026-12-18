@@ -11,6 +11,15 @@ from .vectors import (
     vector_tokens,
     vectorize_text,
 )
+from .local_chunking import (
+    cross_page_policy_chunks,
+    extract_pdf_pages_layout,
+    heading_aware_chunks,
+    paragraph_aware_chunks,
+    recursive_overlap_chunks,
+    seed_disposable_database,
+    chunk_text,
+)
 
 __all__ = [
     "IngestionError",
@@ -25,6 +34,13 @@ __all__ = [
     "extract_policy_pages",
     "parse_product_csv",
     "product_text",
+    "cross_page_policy_chunks",
+    "extract_pdf_pages_layout",
+    "heading_aware_chunks",
+    "paragraph_aware_chunks",
+    "recursive_overlap_chunks",
+    "seed_disposable_database",
+    "chunk_text",
     "vector_tokens",
     "vectorize_text",
 ]

@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(BASE_DIR / ".env")
 
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
 DATABASE = Path(
     os.environ.get("DATABASE_PATH", BASE_DIR / "instance" / "employee_assistant.sqlite3")
 ).resolve()
@@ -24,6 +26,16 @@ DENSE_SCORE_THRESHOLD = 0.30
 MIN_ANSWER_SCORE = 0.01
 LITERAL_TRIGRAM_THRESHOLD = 0.50
 LITERAL_EXACT_CASE_SENSITIVE = False
+LOCAL_CHUNKING_STRATEGY = os.environ.get(
+    "LOCAL_CHUNKING_STRATEGY",
+    "recursive-overlap",
+).strip().lower()
+LOCAL_CHUNK_SIZE_CHARS = int(
+    os.environ.get("LOCAL_CHUNK_SIZE_CHARS", "800")
+)
+LOCAL_CHUNK_OVERLAP_CHARS = int(
+    os.environ.get("LOCAL_CHUNK_OVERLAP_CHARS", "100")
+)
 RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "")
 RAG_INGEST_QUEUE = os.environ.get("RAG_INGEST_QUEUE", "rag-ingest")
 RETRIEVAL_STOPWORDS = frozenset(
@@ -95,6 +107,16 @@ def build_app_config():
             str(LITERAL_EXACT_CASE_SENSITIVE),
         ).lower()
         == "true",
+        "LOCAL_CHUNKING_STRATEGY": os.environ.get(
+            "LOCAL_CHUNKING_STRATEGY",
+            LOCAL_CHUNKING_STRATEGY,
+        ).strip().lower(),
+        "LOCAL_CHUNK_SIZE_CHARS": int(
+            os.environ.get("LOCAL_CHUNK_SIZE_CHARS", str(LOCAL_CHUNK_SIZE_CHARS))
+        ),
+        "LOCAL_CHUNK_OVERLAP_CHARS": int(
+            os.environ.get("LOCAL_CHUNK_OVERLAP_CHARS", str(LOCAL_CHUNK_OVERLAP_CHARS))
+        ),
         "RABBITMQ_URL": os.environ.get("RABBITMQ_URL", RABBITMQ_URL),
         "RAG_INGEST_QUEUE": os.environ.get("RAG_INGEST_QUEUE", RAG_INGEST_QUEUE),
     }

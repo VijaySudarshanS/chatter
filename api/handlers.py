@@ -6,7 +6,7 @@ from flask import current_app, jsonify, request, session
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.utils import secure_filename
 
-from config import ALLOWED_DOCUMENT_EXTENSIONS, MAX_DOCUMENT_BYTES
+from config import ALLOWED_DOCUMENT_EXTENSIONS, MAX_DOCUMENT_BYTES, RABBITMQ_URL
 from ingestion import (
     EmbeddingError,
     IngestionError,
@@ -17,6 +17,7 @@ from ingestion import (
     parse_product_csv,
     product_text,
 )
+from ingestion.local_chunking import extract_pdf_pages_layout, cross_page_policy_chunks
 from retrieval import citation_for, retrieve_context, retrieval_query_error
 
 from .errors import unavailable_response
@@ -416,9 +417,39 @@ def replace_ingestion_source(db, source_type, filename, uploaded_by, products, c
 def ingest_policy_pdf():
     try:
         filename, raw_content = read_ingestion_upload(".pdf")
-        pages = extract_policy_pages(raw_content)
+        pages = extract_pdf_pages_layout(raw_content)
     except IngestionError as exc:
         return jsonify(error=str(exc)), 400
+
+    chunks = cross_page_policy_chunks(pages)
+    if not RABBITMQ_URL:
+        try:
+            source_id = _replace_ingestion_source(
+                _get_db(),
+                "policy_pdf",
+                filename,
+                session["user_id"],
+                [],
+                chunks,
+            )
+        except EmbeddingError:
+            return unavailable_response(
+                "The PDF could not be indexed right now. No changes were made; please try again.",
+                "Policy PDF embedding generation failed",
+            )
+        except sqlite3.Error:
+            return unavailable_response(
+                "The PDF could not be saved. No changes were made; please try again.",
+                "Policy PDF ingestion persistence failed",
+            )
+        return jsonify(
+            message=f"Imported {filename} ({len(pages)} page(s)) and stored {len(chunks)} vector(s).",
+            status="indexed",
+            filename=filename,
+            source_id=source_id,
+            pages=len(pages),
+            chunks=len(chunks),
+        ), 201
 
     upload_dir = Path("instance") / "pending_pdfs"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -436,11 +467,37 @@ def ingest_policy_pdf():
             }
         )
     except Exception:
-        current_app.logger.exception("Failed to enqueue policy PDF job")
-        return unavailable_response(
-            "The PDF could not be queued right now. No changes were made; please try again.",
-            "PDF queue publish failed",
+        current_app.logger.warning(
+            "PDF queue publish failed; attempting synchronous indexing",
         )
+        try:
+            source_id = _replace_ingestion_source(
+                _get_db(),
+                "policy_pdf",
+                filename,
+                session["user_id"],
+                [],
+                chunks,
+            )
+        except EmbeddingError:
+            return unavailable_response(
+                "The PDF could not be indexed right now. No changes were made; please try again.",
+                "Policy PDF embedding generation failed",
+            )
+        except sqlite3.Error:
+            return unavailable_response(
+                "The PDF could not be saved. No changes were made; please try again.",
+                "Policy PDF ingestion persistence failed",
+            )
+        pending_path.unlink(missing_ok=True)
+        return jsonify(
+            message=f"Imported {filename} ({len(pages)} page(s)) and stored {len(chunks)} vector(s).",
+            status="indexed",
+            filename=filename,
+            source_id=source_id,
+            pages=len(pages),
+            chunks=len(chunks),
+        ), 201
 
     return jsonify(
         message=f"Queued {filename} ({len(pages)} page(s)) for background indexing.",

@@ -7,7 +7,8 @@ from api.handlers import replace_ingestion_source
 from api.rabbit import declare_ingest_queue, get_connection
 from config import DATABASE
 from config.settings import RAG_INGEST_QUEUE
-from ingestion import chunk_policy_pages, extract_policy_pages
+from ingestion import extract_policy_pages
+from ingestion.local_chunking import extract_pdf_pages_layout, cross_page_policy_chunks
 
 
 def open_worker_db() -> sqlite3.Connection:
@@ -44,9 +45,8 @@ def _normalize_chunks(chunks: list) -> list[tuple[int | None, str]]:
 def process_ingest_job(payload: dict) -> None:
     pdf_path = Path(payload["file_path"])
     raw_content = pdf_path.read_bytes()
-    pages = extract_policy_pages(raw_content)
-    raw_chunks = chunk_policy_pages(pages)
-    chunks = _normalize_chunks(raw_chunks)
+    pages = extract_pdf_pages_layout(raw_content)
+    chunks = cross_page_policy_chunks(pages)
 
     db = open_worker_db()
     try:
