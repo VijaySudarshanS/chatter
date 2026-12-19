@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f5f0">
+  <meta name="theme-color" content="#181720">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>Vij.ai</title>
+  <title>VIJ.AI</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
 </head>
 <body class="app-page">
@@ -14,16 +14,10 @@
       <a class="wordmark sidebar-brand" href="{{ url_for('vij_ai') }}"><span class="brand-mark">V</span> VIJ.AI</a>
       <button class="icon-button mobile-close" id="close-sidebar" type="button" aria-label="Close menu">×</button>
     </div>
-    <button class="new-chat-button" id="new-chat" type="button"><span class="plus">＋</span> New conversation <span class="shortcut">⌘ K</span></button>
+    <button class="new-chat-button" id="new-chat" type="button"><span class="plus">+</span> New conversation <span class="shortcut">⌘K</span></button>
     <div class="sidebar-section-heading"><span>RECENT</span><span class="section-dots">···</span></div>
     <nav class="conversation-list" id="conversation-list" aria-label="Chat history"></nav>
     <div class="sidebar-bottom">
-      <div class="knowledge-card">
-        <div class="knowledge-icon">✳</div>
-        <p class="knowledge-title">Your team’s knowledge</p>
-        <p class="knowledge-copy">Add a text, Word, PDF, or product CSV source to shared knowledge.</p>
-        <button class="text-button" id="open-upload" type="button">Add a document <span>↗</span></button>
-      </div>
       <div class="profile-row">
         {% if local_auth_disabled %}
         <div class="avatar">V</div>
@@ -44,20 +38,18 @@
     <header class="topbar">
       <button class="icon-button menu-button" id="open-sidebar" type="button" aria-label="Open menu">☰</button>
       <div class="breadcrumb"><span>Workspace</span><span class="crumb-slash">/</span><strong id="current-title">New conversation</strong></div>
-      <div class="topbar-right"><span class="online-indicator"></span><span>Knowledge assistant</span>{% if config.DEMO_MODE %}<span class="demo-badge">DEMO · SAMPLE DATA ONLY</span>{% endif %}<span class="topbar-divider"></span><span class="topbar-date">EMPLOYEE EDITION</span></div>
+      <div class="topbar-right"><span class="online-indicator"></span><span>Knowledge assistant</span>{% if config.DEMO_MODE %}<span class="demo-badge">DEMO</span>{% endif %}<span class="topbar-divider"></span><span class="topbar-date">EMPLOYEE EDITION</span></div>
     </header>
     <section class="content-layout">
       <div class="chat-column">
         <div class="welcome-state" id="welcome-state">
-          <div class="welcome-icon"><span>✳</span></div>
-          <p class="eyebrow muted-eyebrow">A LITTLE HELP, RIGHT WHEN YOU NEED IT</p>
           <h1>Hey {{ user.name.split(' ')[0] }},<br>what’s on your mind?</h1>
-          <p class="welcome-description">Ask a work question or look something up. I’ll use the best matching source; ask me to compare documents when you need more.</p>
+          <p class="welcome-description">Ask a question grounded in your indexed documents. Mention multiple files to compare.</p>
           <div class="suggestion-grid">
-            <button class="suggestion-card" type="button" data-prompt="Where can I find the employee handbook?"><span class="suggestion-icon">↗</span><span>Where can I find the employee handbook?</span></button>
-            <button class="suggestion-card" type="button" data-prompt="How do I request time off?"><span class="suggestion-icon">◷</span><span>How do I request time off?</span></button>
-            <button class="suggestion-card" type="button" data-prompt="Search the company policies"><span class="suggestion-icon">⌕</span><span>Search the company policies</span></button>
-            <button class="suggestion-card" type="button" data-prompt="What IT support information is available?"><span class="suggestion-icon">✳</span><span>What IT support information is available?</span></button>
+            <button class="suggestion-card" type="button" data-prompt="Where can I find the employee handbook?">Where can I find the employee handbook?</button>
+            <button class="suggestion-card" type="button" data-prompt="How do I request time off?">How do I request time off?</button>
+            <button class="suggestion-card" type="button" data-prompt="Search the company policies">Search the company policies</button>
+            <button class="suggestion-card" type="button" data-prompt="What IT support information is available?">What IT support information is available?</button>
           </div>
         </div>
         <div class="message-list" id="message-list" aria-live="polite"></div>
@@ -65,15 +57,15 @@
           <label class="sr-only" for="chat-input">Ask your question</label>
           <textarea id="chat-input" rows="1" maxlength="2000" placeholder="Ask anything about work..." required></textarea>
           <div class="composer-bottom">
-            <span class="composer-hint"><span class="lock-icon">⌑</span> One source by default · ask to compare for more</span>
+            <span class="composer-hint">One source by default · ask to compare</span>
             <div class="composer-actions"><span class="character-count" id="character-count">0 / 2000</span><button class="send-button" id="send-button" type="submit" aria-label="Send message">↑</button></div>
           </div>
         </form>
-        <p class="disclaimer">VIJ.AI can make mistakes. Check the source document for important details.</p>
+        <p class="disclaimer">Grounded in indexed sources. Verify critical details against the original file.</p>
       </div>
       <aside class="right-panel">
-        <div class="right-panel-heading"><span class="panel-heading-icon">⌕</span><h2>Find in documents</h2></div>
-        <p class="panel-description">One source by default. Ask to compare documents for multiple sources.</p>
+        <div class="right-panel-heading"><h2>Find in documents</h2></div>
+        <p class="panel-description">Search across indexed text, Word, PDF, and CSV sources.</p>
         <form class="search-form" id="search-form">
           <label class="sr-only" for="search-input">Search documents</label>
           <span class="search-symbol">⌕</span>
@@ -81,29 +73,28 @@
           <kbd>↵</kbd>
         </form>
         <div class="search-results" id="search-results">
-          <div class="empty-search"><span class="empty-search-icon">⌕</span><p>Your search results will show up here.</p></div>
+          <div class="empty-search"><p>Search results appear here.</p></div>
         </div>
         <section class="source-inventory" aria-labelledby="source-inventory-title">
           <div class="source-inventory-heading"><h2 id="source-inventory-title">Shared sources</h2><span id="source-count">0</span></div>
-          <div class="source-list" id="source-list" aria-live="polite"><p class="source-status">Loading shared sources…</p></div>
+          <div class="source-list" id="source-list" aria-live="polite"><p class="source-status">Loading sources…</p></div>
         </section>
         <div class="upload-zone">
-          <div class="upload-art"><span>↑</span><i></i><i></i></div>
-          <p class="upload-title">Make answers more useful</p>
-          <p class="upload-copy">Import text, Word, searchable-text PDF, or product CSV files.</p>
-          <button class="button button-secondary" id="open-upload-inline" type="button">Upload a document <span>＋</span></button>
+          <p class="upload-title">Add knowledge</p>
+          <p class="upload-copy">.txt, .md, .docx, text PDF, or .csv (up to 2 MB)</p>
+          <button class="button button-secondary" id="open-upload-inline" type="button">Upload document</button>
         </div>
       </aside>
     </section>
   </main>
   <dialog class="upload-dialog" id="upload-dialog">
     <form id="upload-form">
-      <div class="dialog-heading"><div><p class="eyebrow muted-eyebrow">SHARED KNOWLEDGE</p><h2>Add a document</h2></div><button class="icon-button" id="close-upload" type="button" aria-label="Close">×</button></div>
-      <p class="dialog-copy">Import UTF-8 text or Markdown and Word documents for keyword search, a text-based PDF policy for page-aware vector storage, or a product CSV with product_id, name, description, category, price, and stock columns. Scanned PDFs are not supported.</p>
-      <label class="file-picker" for="document-file"><span class="file-icon">↥</span><strong id="file-name">Choose a .txt, .md, .docx, .pdf, or .csv file</strong><small>Up to 2 MB</small></label>
+      <div class="dialog-heading"><div><p class="eyebrow">SHARED KNOWLEDGE</p><h2>Add a document</h2></div><button class="icon-button" id="close-upload" type="button" aria-label="Close">×</button></div>
+      <p class="dialog-copy">Import UTF-8 text, Markdown, Word (`.docx`), text-based PDF, or product CSV (`.csv` with `product_id`, `name`, `description`, `category`, `price`, `stock`). Scanned PDFs aren't supported.</p>
+      <label class="file-picker" for="document-file"><strong id="file-name">Choose a file</strong><small>.txt, .md, .docx, .pdf, .csv · up to 2 MB</small></label>
       <input class="sr-only" id="document-file" name="document" type="file" accept=".txt,.md,.docx,.pdf,.csv,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/csv" required>
       <p class="upload-error" id="upload-error" role="alert"></p>
-      <div class="dialog-actions"><button class="button button-secondary" id="cancel-upload" type="button">Cancel</button><button class="button button-primary" type="submit">Add to knowledge <span>→</span></button></div>
+      <div class="dialog-actions"><button class="button button-secondary" id="cancel-upload" type="button">Cancel</button><button class="button button-primary" type="submit">Add to knowledge</button></div>
     </form>
   </dialog>
   <div class="toast" id="toast" role="status"></div>
