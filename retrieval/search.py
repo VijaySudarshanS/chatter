@@ -13,6 +13,7 @@ from ingestion import (
     vectorize_text,
 )
 from ingestion.embeddings import GEMINI_EMBEDDING_BYTES, gemini_api_key, gemini_embeddings
+from ingestion.vectors import normalize_token
 
 
 def tokenize(text):
@@ -29,19 +30,28 @@ def minimum_term_overlap(query_term_count):
     return max(2, (query_term_count + 3) // 4)
 
 
-def retrieval_snippet(text, query, max_chars=700):
+def retrieval_snippet(text, query, max_chars=420):
     content = re.sub(r"\s+", " ", text).strip()
-    if len(content) <= max_chars:
-        return content
-
     terms = set(retrieval_terms(query))
     if not terms:
-        return content[:max_chars].rstrip() + "..."
+        return content if len(content) <= max_chars else content[:max_chars].rstrip() + "..."
+
+    sentences = [
+        sentence.group().strip()
+        for sentence in re.finditer(r"[^.!?]+(?:[.!?]|$)", content)
+        if sentence.group().strip()
+        and terms.intersection(retrieval_terms(sentence.group()))
+    ]
+    if sentences:
+        excerpt = " ".join(sentences[:2])
+        if len(excerpt) <= max_chars:
+            return excerpt
+        content = excerpt
 
     positions = [
         (match.start(), match.group())
         for match in re.finditer(r"[a-z0-9]+", content.casefold())
-        if match.group() in terms
+        if normalize_token(match.group()) in terms
     ]
     if not positions:
         return content[:max_chars].rstrip() + "..."
@@ -264,12 +274,14 @@ def search_vector_chunks(query, limit=None):
                 "source_type": row["source_type"],
                 "title": row["filename"],
                 "snippet": retrieval_snippet(row["text"], query),
+                "text": row["text"],
                 "score": score,
                 "similarity": similarity,
                 "exact_match": exact_match or substring_match,
                 "complete_lexical_match": complete_lexical_match,
                 "page_number": row["page_number"],
                 "product_id": product_id,
+                "chunk_index": row["chunk_index"],
             }
         )
 
@@ -296,7 +308,11 @@ def search_vector_chunks(query, limit=None):
     seen = set()
     for match in matches:
         if match["source_type"] == "policy_pdf":
-            key = (match["source_type"], match["source_id"], match["page_number"])
+            key = (
+                match["source_type"],
+                match["source_id"],
+                match.get("chunk_index", match["page_number"]),
+            )
         else:
             key = (
                 match["source_type"],

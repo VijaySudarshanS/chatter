@@ -9,8 +9,20 @@ from . import embeddings as embedding_provider
 VECTOR_DIMENSIONS = 256
 
 
+def normalize_token(token):
+    """Apply conservative singular/plural normalization for retrieval terms."""
+    token = token.casefold()
+    if len(token) <= 3:
+        return token
+    if token.endswith("ies") and len(token) > 4:
+        return token[:-3] + "y"
+    if token.endswith("s") and not token.endswith(("as", "is", "us", "ss", "ws")):
+        return token[:-1]
+    return token
+
+
 def vector_tokens(text):
-    return re.findall(r"[a-z0-9]+", text.casefold())
+    return [normalize_token(token) for token in re.findall(r"[a-z0-9]+", text.casefold())]
 
 
 def vectorize_text(text):

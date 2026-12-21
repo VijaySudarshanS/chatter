@@ -7,6 +7,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from config import RETRIEVAL_STOPWORDS
 from ingestion import vector_tokens
+from ingestion.vectors import normalize_token
 
 from .search import retrieval_snippet
 
@@ -24,7 +25,7 @@ def normalize_document_key(
     if identifier.isdigit():
         identifier = str(int(identifier))
     if source == "policy_pdf":
-        chunk = str(page_number if page_number is not None else chunk_index)
+        chunk = str(chunk_index if chunk_index is not None else page_number)
     elif source == "product_csv":
         chunk = str(product_id or chunk_index or "")
     else:
@@ -121,9 +122,9 @@ def _validate_threshold(threshold: float, label: str) -> float:
 def answer_overlap_terms(text: str) -> set[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
     return {
-        term
+        normalize_token(term)
         for term in re.findall(r"(?<![a-z0-9])[a-z0-9]+(?![a-z0-9])", normalized)
-        if len(term) >= 3 and term not in RETRIEVAL_STOPWORDS
+        if len(term) >= 3 and normalize_token(term) not in RETRIEVAL_STOPWORDS
     }
 
 
@@ -135,7 +136,7 @@ def answer_gate(
 ) -> tuple[bool, str, int]:
     minimum_score = _validate_threshold(min_answer_score, "min_answer_score")
     match_type = hit.metadata.get("match_type")
-    if match_type in {"exact", "trigram"}:
+    if match_type == "exact" and hit.exact_match:
         return True, "literal_match", 0
 
     query_terms = answer_overlap_terms(query)
