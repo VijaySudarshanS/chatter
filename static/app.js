@@ -423,7 +423,7 @@ searchForm.addEventListener("submit", async (event) => {
       action.className = "result-ask";
       action.textContent = "Ask about this →";
       action.addEventListener("click", () => {
-        chatInput.value = `Tell me about: ${query}`;
+        chatInput.value = query;
         chatForm.requestSubmit();
       });
       card.append(title, citation, snippet, action);
