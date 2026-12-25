@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import traceback
+import time
 from pathlib import Path
 
 from api.handlers import replace_ingestion_source
@@ -43,18 +44,33 @@ def _normalize_chunks(chunks: list) -> list[tuple[int | None, str]]:
 
 
 def process_ingest_job(payload: dict) -> None:
+    required = ("file_path", "source_type", "filename")
+    missing = [name for name in required if not payload.get(name)]
+    if missing:
+        raise ValueError(f"Invalid ingest job; missing fields: {', '.join(missing)}")
+
     pdf_path = Path(payload["file_path"])
+    if not pdf_path.is_file():
+        raise FileNotFoundError(f"Queued PDF file is missing: {pdf_path}")
     raw_content = pdf_path.read_bytes()
     pages = extract_pdf_pages_layout(raw_content)
     chunks = cross_page_policy_chunks(pages)
 
     db = open_worker_db()
     try:
+        uploaded_by = payload.get("uploaded_by")
+        if uploaded_by is not None:
+            user_exists = db.execute(
+                "SELECT 1 FROM users WHERE id = ?",
+                (uploaded_by,),
+            ).fetchone()
+            if user_exists is None:
+                uploaded_by = None
         replace_ingestion_source(
             db,
             payload["source_type"],
             payload["filename"],
-            payload["uploaded_by"],
+            uploaded_by,
             [],
             chunks,
         )
@@ -65,27 +81,36 @@ def process_ingest_job(payload: dict) -> None:
 
 
 def run_worker() -> None:
-    conn = get_connection()
-    channel = conn.channel()
-    declare_ingest_queue(channel)
-    channel.basic_qos(prefetch_count=1)
-
-    def on_message(ch, method, _properties, body):
-        payload = json.loads(body.decode("utf-8"))
-        filename = payload.get("filename")
-        print(f"[worker] Indexing {filename}...")
+    while True:
         try:
-            process_ingest_job(payload)
-            ch.basic_ack(delivery_tag=method.delivery_tag)
-            print(f"[worker] Finished {filename}")
-        except Exception as exc:
-            print(f"[worker] Error indexing {filename}: {exc}")
-            traceback.print_exc()
-            ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+            print(f"[worker] Connecting to RabbitMQ queue '{RAG_INGEST_QUEUE}'...", flush=True)
+            conn = get_connection()
+            channel = conn.channel()
+            declare_ingest_queue(channel)
+            channel.basic_qos(prefetch_count=1)
 
-    channel.basic_consume(queue=RAG_INGEST_QUEUE, on_message_callback=on_message)
-    print(f"[worker] Waiting for jobs on '{RAG_INGEST_QUEUE}'. Press Ctrl+C to stop.")
-    channel.start_consuming()
+            def on_message(ch, method, _properties, body):
+                payload = json.loads(body.decode("utf-8"))
+                filename = payload.get("filename")
+                print(f"[worker] Indexing {filename}...", flush=True)
+                try:
+                    process_ingest_job(payload)
+                    ch.basic_ack(delivery_tag=method.delivery_tag)
+                    print(f"[worker] Finished {filename}", flush=True)
+                except Exception as exc:
+                    print(f"[worker] Error indexing {filename}: {exc}", flush=True)
+                    traceback.print_exc()
+                    ch.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+
+            channel.basic_consume(queue=RAG_INGEST_QUEUE, on_message_callback=on_message)
+            print(
+                f"[worker] Connected and waiting for jobs on '{RAG_INGEST_QUEUE}'.",
+                flush=True,
+            )
+            channel.start_consuming()
+        except Exception as exc:
+            print(f"[worker] Broker connection lost: {exc}", flush=True)
+            time.sleep(5)
 
 
 if __name__ == "__main__":

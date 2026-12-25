@@ -213,6 +213,8 @@ def protect_state_changing_requests():
 
 
 def local_auth_bypass_enabled():
+    if app.config.get("NO_LOGIN", False):
+        return True
     if not app.config["LOCAL_AUTH_DISABLED"] or app.config["DEMO_MODE"]:
         return False
     try:
@@ -356,7 +358,7 @@ def send_password_reset_email(recipient, reset_url):
 
 @app.get("/")
 def home():
-    return redirect(url_for("vij_ai") if "user_id" in session else url_for("login"))
+    return redirect(url_for("vij_ai"))
 
 
 @app.after_request
@@ -601,6 +603,8 @@ def reset_password():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if app.config.get("NO_LOGIN", False):
+        return redirect(url_for("vij_ai"))
     if "user_id" in session:
         return redirect(url_for("vij_ai"))
     error = None

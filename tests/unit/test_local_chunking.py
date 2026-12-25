@@ -6,11 +6,26 @@ from unittest import mock
 
 from ingestion.local_chunking import (
     chunk_text,
+    cross_page_policy_chunks,
     seed_disposable_database,
 )
 
 
 class LocalChunkingTests(unittest.TestCase):
+    def test_cross_page_policy_chunks_keep_parental_leave_with_section_four(self):
+        pages = [
+            (1, "4. Annual, Sick & Parental Leave\nAnnual Paid 24 days\nPaid Sick Leave 12 days\nCasual Leave 6 days"),
+            (2, "Leave Category Annual Allowance Carryover\nParental Leave 26 weeks (primary) / 4 weeks (secondary)"),
+        ]
+
+        chunks = cross_page_policy_chunks(pages)
+
+        parental_chunk = next(chunk for page, chunk in chunks if "26 weeks" in chunk)
+        self.assertIn("4. Annual, Sick & Parental Leave", parental_chunk)
+        self.assertIn("24 days", parental_chunk)
+        self.assertIn("12 days", parental_chunk)
+        self.assertIn("6 days", parental_chunk)
+
     def test_recursive_overlap_chunks_keep_overlap(self):
         text = " ".join(f"word{index}" for index in range(100))
 

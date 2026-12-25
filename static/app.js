@@ -410,12 +410,17 @@ searchForm.addEventListener("submit", async (event) => {
       if (result.exact_match) {
         const matchType = document.createElement("span");
         matchType.className = "result-match";
-        matchType.textContent = "Exact product ID";
+        matchType.textContent =
+          result.source_type === "product_csv"
+            ? "Exact product ID"
+            : result.match_type === "exact"
+              ? "Exact text match"
+              : "Exact match";
         citation.append(" · ", matchType);
       } else if (result.similarity !== null && result.similarity !== undefined) {
         const matchType = document.createElement("span");
         matchType.className = "result-match";
-        matchType.textContent = `Lexical vector match · ${Math.round(result.similarity * 100)}%`;
+        matchType.textContent = `Dense vector match · ${Math.round(result.similarity * 100)}%`;
         citation.append(" · ", matchType);
       }
       const action = document.createElement("button");
@@ -450,10 +455,14 @@ function closeUpload() {
   uploadDialog.close();
 }
 
-document.getElementById("open-upload").addEventListener("click", openUpload);
-document.getElementById("open-upload-inline").addEventListener("click", openUpload);
-document.getElementById("close-upload").addEventListener("click", closeUpload);
-document.getElementById("cancel-upload").addEventListener("click", closeUpload);
+const openUploadTop = document.getElementById("open-upload");
+if (openUploadTop) openUploadTop.addEventListener("click", openUpload);
+const openUploadInline = document.getElementById("open-upload-inline");
+if (openUploadInline) openUploadInline.addEventListener("click", openUpload);
+const closeUploadButton = document.getElementById("close-upload");
+if (closeUploadButton) closeUploadButton.addEventListener("click", closeUpload);
+const cancelUploadButton = document.getElementById("cancel-upload");
+if (cancelUploadButton) cancelUploadButton.addEventListener("click", closeUpload);
 documentFile.addEventListener("change", () => {
   fileName.textContent = documentFile.files.length
     ? documentFile.files[0].name

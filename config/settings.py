@@ -71,6 +71,7 @@ def build_app_config():
         "SESSION_COOKIE_SECURE": os.environ.get("COOKIE_SECURE", "").lower() == "true",
         "DEMO_MODE": os.environ.get("DEMO_MODE", "").lower() == "true",
         "LOCAL_AUTH_DISABLED": os.environ.get("LOCAL_AUTH_DISABLED", "").lower() == "true",
+        "NO_LOGIN": os.environ.get("NO_LOGIN", "true").lower() == "true",
         "PASSWORD_RESET_TOKEN_TTL_SECONDS": 1800,
         "PASSWORD_RESET_DEV_MODE": os.environ.get("PASSWORD_RESET_DEV_MODE", "").lower() == "true",
         "PUBLIC_BASE_URL": os.environ.get("PUBLIC_BASE_URL", "http://127.0.0.1:5000").rstrip("/"),
